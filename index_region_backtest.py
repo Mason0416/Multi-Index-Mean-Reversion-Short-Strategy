@@ -8,7 +8,8 @@
 於隔日開盤放空、收盤回補。
 
 成本：手續費單邊 0.001425×0.6（買賣皆收）、賣出交易稅 0.003×0.2（放空在
-進場賣出時收）。股數 1000。
+進場賣出時收）。每筆固定投入 10 萬元（POSITION_SIZE），依開盤成交金額 1% 為上限，
+股數 = 下單金額 / 進場價（無條件捨去，最小 1 股）。停損以前日收盤為基準。
 """
 
 import glob
@@ -47,13 +48,15 @@ START_DATE = "2015-01-01"
 END_DATE = "2026-06-01"
 
 # ===================== 最終策略參數 =====================
-STOP_LOSS_PCT = 0.08                      # 做空停損 8%
+STOP_LOSS_PCT = 0.09                      # 做空停損 9%
 SLIPPAGE_PCT = 0.0015                     # 單邊滑價 0.15%
 COMMISSION_RATE = 0.001425               # 券商手續費率（單邊）
 COMMISSION_DISCOUNT = 0.6                # 手續費折扣（六折）
 TAX_RATE = 0.003                         # 證交稅率
 DAYTRADE_TAX_DISCOUNT = 0.2              # 當沖交易稅折扣（二折）
-SHARES = 1000                            # 每筆股數（一張）
+POSITION_SIZE = 100_000                   # 每筆目標投入金額（元）
+VOLUME_CAP_FRAC = 0.01                    # 下單金額上限＝當日開盤成交金額的此比例
+MIN_ORDER_AMOUNT = 1000                   # 下單金額 < 此值（元）視為買不到股，略過
 STRONG_STOCK_MIN = 0.08                  # 強勢股漲幅下限 8%
 STRONG_STOCK_MAX = 0.095                 # 強勢股漲幅上限 9.5%（排除接近漲停）
 MARKET_VALUE_THRESHOLD = 10_000_000_000  # 市值上限 100 億
@@ -227,39 +230,99 @@ def classify_regions(df: pd.DataFrame) -> pd.Series:
     return regions
 
 
-def _short_trade_pnl(bar: pd.Series) -> float:
-    """單筆「隔日開盤放空、收盤回補」損益（含滑價 + 8% 停損）。
+def _prev_close(df: pd.DataFrame, pos: int) -> float:
+    """取進出場日（df.index[pos]）的前一日收盤（= close.shift(1)）。
+
+    Args:
+        df: 個股標準 OHLCV。
+        pos: 進出場日在 df 的位置索引。
+
+    Returns:
+        前一日收盤；無前一日時回傳 NaN。
+    """
+    if pos < 1:
+        return float("nan")
+    return float(df["close"].iloc[pos - 1])
+
+
+def _order_shares(open_price: float, entry_price: float,
+                  volume: float) -> tuple:
+    """依「固定金額 + 開盤量上限」決定放空股數。
+
+    下單金額 = min(POSITION_SIZE, 開盤成交金額 × VOLUME_CAP_FRAC)，
+    其中開盤成交金額 = 當日 volume × open（避免下單超過流動性的 1%）。
+    股數 = 無條件捨去(下單金額 / 進場價)，最小 1 股。
+
+    Args:
+        open_price: 當日開盤價（算成交金額用）。
+        entry_price: 實際進場價（含滑價，算股數用）。
+        volume: 當日成交量（股）。
+
+    Returns:
+        (shares, status)；status：
+          'skip_volcap' — 下單金額 < MIN_ORDER_AMOUNT，略過；
+          'capped'      — 下單金額被開盤量 1% 上限壓低（部位縮減、仍成交）；
+          'ok'          — 以完整 POSITION_SIZE 下單。
+    """
+    liquidity_cap = volume * open_price * VOLUME_CAP_FRAC
+    order_amount = min(POSITION_SIZE, liquidity_cap)
+    if order_amount < MIN_ORDER_AMOUNT:
+        return 0, "skip_volcap"
+    status = "capped" if liquidity_cap < POSITION_SIZE else "ok"
+    return max(1, int(order_amount / entry_price)), status
+
+
+def _bar_volume(bar: pd.Series) -> float:
+    """安全取得 bar 的 volume（缺失/NaN 回 0）。"""
+    if "volume" not in bar.index:
+        return 0.0
+    v = bar["volume"]
+    return float(v) if v == v else 0.0  # NaN 檢查
+
+
+def _short_trade_pnl(bar: pd.Series, prev_close: float) -> tuple:
+    """單筆「隔日開盤放空、收盤回補」損益（固定金額下單 + 前日收盤停損）。
 
     做空：
-      進場價 = open × (1 - 滑價)        # 放空滑價往下
-      停損價 = 進場價 × (1 + 停損%)      # 做空停損往上
+      進場價 = open × (1 - 滑價)                # 放空滑價往下
+      股數   = 固定金額/開盤量上限決定（見 _order_shares）
+      停損價 = 前日收盤 × (1 + 停損%)            # 以前日收盤為基準往上
       若當日 high >= 停損價 → 以停損價出場
-      否則出場價 = close × (1 + 滑價)    # 回補滑價往上
+      否則出場價 = close × (1 + 滑價)            # 回補滑價往上
     pnl = (進場 - 出場) × 股數 - 雙邊手續費 - 賣出交易稅。
 
     Args:
-        bar: 個股隔日 OHLC（含 open/high/close）。
+        bar: 個股隔日 OHLC（含 open/high/close/volume）。
+        prev_close: 進出場日的前一日收盤（停損基準）。
 
     Returns:
-        該筆損益（float）；open/close 非正時回傳 NaN。
+        (pnl, status)；status ∈ {'ok', 'capped', 'skip_price',
+        'skip_prevclose', 'skip_volcap'}。'ok'/'capped' 皆為成交（capped 表
+        部位被開盤量上限壓低），其餘為略過且 pnl 為 NaN。
     """
     open_ = float(bar["open"])
     high = float(bar["high"])
     close = float(bar["close"])
     if open_ <= 0 or close <= 0:
-        return float("nan")
+        return float("nan"), "skip_price"
+    if prev_close is None or prev_close != prev_close or prev_close <= 0:
+        return float("nan"), "skip_prevclose"
 
     entry = open_ * (1 - SLIPPAGE_PCT)
-    stop_price = entry * (1 + STOP_LOSS_PCT)
+    shares, sstatus = _order_shares(open_, entry, _bar_volume(bar))
+    if sstatus == "skip_volcap":
+        return float("nan"), "skip_volcap"
+
+    stop_price = prev_close * (1 + STOP_LOSS_PCT)
     if high >= stop_price:
         exit_price = stop_price
     else:
         exit_price = close * (1 + SLIPPAGE_PCT)
 
-    gross = (entry - exit_price) * SHARES
-    cost = ((entry + exit_price) * SHARES * FEE_RATE
-            + entry * SHARES * EFFECTIVE_TAX_RATE)
-    return float(gross - cost)
+    gross = (entry - exit_price) * shares
+    cost = ((entry + exit_price) * shares * FEE_RATE
+            + entry * shares * EFFECTIVE_TAX_RATE)
+    return float(gross - cost), sstatus  # 'ok' 或 'capped'
 
 
 def backtest_short_events(index_regions: pd.Series,
@@ -269,7 +332,7 @@ def backtest_short_events(index_regions: pd.Series,
 
     對每筆事件 (event_date D, stock_id X)：取指數在 D 的 region；
     若屬四種 region 之一，於 X 的下一個交易日開盤放空、收盤回補。
-    放空：pnl = (entry - exit) * 1000 - 成本（雙邊手續費 + 賣出交易稅）。
+    放空：pnl = (entry - exit) × 股數 - 成本（雙邊手續費 + 賣出交易稅）。
     若 X 在 D 之後無資料則略過該筆。
 
     Args:
@@ -281,6 +344,7 @@ def backtest_short_events(index_regions: pd.Series,
         dict[region -> 交易 DataFrame(date, stock_id, pnl, event_date)]。
     """
     buckets = {region: [] for region in REGIONS}
+    n_capped = n_skip = n_noprev = 0
 
     for _, row in events.iterrows():
         event_date = pd.Timestamp(row["date"])
@@ -299,13 +363,24 @@ def backtest_short_events(index_regions: pd.Series,
             continue
         next_day = df.index[pos]
 
-        pnl = _short_trade_pnl(df.loc[next_day])
-        if pnl != pnl:  # NaN（open/close 非正）
+        pnl, status = _short_trade_pnl(df.loc[next_day], _prev_close(df, pos))
+        if status == "skip_volcap":
+            n_skip += 1
             continue
+        if status == "skip_prevclose":
+            n_noprev += 1
+            continue
+        if status not in ("ok", "capped"):  # skip_price（open/close 非正）
+            continue
+        if status == "capped":
+            n_capped += 1
         buckets[region].append({
             "date": next_day, "stock_id": stock_id,
             "pnl": pnl, "event_date": event_date,
         })
+
+    print(f"[backtest_short_events] 被開盤量上限縮減部位 {n_capped} 筆；"
+          f"量能不足略過 {n_skip} 筆；前日收盤缺失略過 {n_noprev} 筆")
 
     region_trades = {}
     for region in REGIONS:
@@ -344,6 +419,73 @@ def compute_stats(trades: pd.DataFrame) -> dict:
         "sharpe": sharpe,
         "max_drawdown": max_drawdown,
     }
+
+
+def adjusted_sharpe(daily_pnl: pd.Series, total_trading_days: int) -> float:
+    """活躍比例調整後的年化 Sharpe。
+
+    以「只含有交易日」的每日損益算日頻 mean/std，再用實際持倉頻率年化：
+        調整後Sharpe = mean(daily_pnl) / std(daily_pnl)
+                       × √(有交易天數 / 全年交易天數 × 252)
+    其中「有交易天數」= len(daily_pnl)。
+
+    Args:
+        daily_pnl: 只含有交易日的每日損益序列（每個交易日一個值）。
+        total_trading_days: 對應期間的全市場交易日數（如全期 2778）。
+
+    Returns:
+        調整後年化 Sharpe；資料不足或 std<=0 時回 0.0。
+    """
+    n_trade = len(daily_pnl)
+    std = float(daily_pnl.std())
+    if n_trade == 0 or not std or std <= 0 or total_trading_days <= 0:
+        return 0.0
+    return float(daily_pnl.mean() / std
+                 * math.sqrt(n_trade / total_trading_days * 252))
+
+
+def build_gap_trades_stop(events: pd.DataFrame, data: dict,
+                          stop_loss_pct) -> pd.DataFrame:
+    """對事件集算每筆隔日開盤 Gap 與「指定停損（前日收盤基準）」放空損益。
+
+    沿用固定金額下單 + 開盤量上限；停損百分比可變（None 表示不設停損）。
+    停損價 = 前日收盤 ×(1 + stop_loss_pct)。供停損 grid 與 Gap range grid 共用。
+
+    Args:
+        events: 事件 (date, stock_id)。
+        data: dict[stock_id -> 標準 OHLCV]。
+        stop_loss_pct: 停損百分比；None 表示不設停損。
+
+    Returns:
+        DataFrame（event_date, date, stock_id, gap, pnl, stopped）。
+    """
+    records = []
+    for _, row in events.iterrows():
+        event_date = pd.Timestamp(row["date"])
+        stock_id = str(row["stock_id"])
+        df = data.get(stock_id)
+        if df is None:
+            continue
+        pos = df.index.searchsorted(event_date, side="right")
+        if pos >= len(df.index):
+            continue
+        prev_close = _prev_close(df, pos)
+        next_day = df.index[pos]
+        bar = df.loc[next_day]
+        open_ = float(bar["open"])
+        if open_ <= 0 or prev_close != prev_close or prev_close <= 0:
+            continue
+        res = _short_trade(bar, prev_close, stop_loss_pct)
+        if res is None:
+            continue
+        pnl, stopped = res
+        records.append({
+            "event_date": event_date, "date": next_day, "stock_id": stock_id,
+            "gap": (open_ - prev_close) / prev_close,
+            "pnl": pnl, "stopped": stopped,
+        })
+    return pd.DataFrame(records, columns=["event_date", "date", "stock_id",
+                                          "gap", "pnl", "stopped"])
 
 
 def print_threshold_summary(index_name: str, rows: list) -> None:
@@ -478,6 +620,7 @@ def build_event_trades(events: pd.DataFrame, data: dict) -> pd.DataFrame:
         DataFrame（event_date, date, pnl），date 為實際進出場的隔日。
     """
     records = []
+    n_capped = n_skip = n_noprev = 0
     for _, row in events.iterrows():
         event_date = pd.Timestamp(row["date"])
         stock_id = str(row["stock_id"])
@@ -488,11 +631,21 @@ def build_event_trades(events: pd.DataFrame, data: dict) -> pd.DataFrame:
         if pos >= len(df.index):
             continue
         next_day = df.index[pos]
-        pnl = _short_trade_pnl(df.loc[next_day])
-        if pnl != pnl:  # NaN（open/close 非正）
+        pnl, status = _short_trade_pnl(df.loc[next_day], _prev_close(df, pos))
+        if status == "skip_volcap":
+            n_skip += 1
             continue
+        if status == "skip_prevclose":
+            n_noprev += 1
+            continue
+        if status not in ("ok", "capped"):  # skip_price（open/close 非正）
+            continue
+        if status == "capped":
+            n_capped += 1
         records.append({"event_date": event_date, "date": next_day,
                         "stock_id": stock_id, "pnl": pnl})
+    print(f"[build_event_trades] 被開盤量上限縮減部位 {n_capped} 筆；"
+          f"量能不足略過 {n_skip} 筆；前日收盤缺失略過 {n_noprev} 筆")
     return pd.DataFrame(records,
                         columns=["event_date", "date", "stock_id", "pnl"])
 
@@ -756,7 +909,7 @@ def daytrade_class_analysis(regions_map: dict, all_gains: pd.DataFrame,
 
     print("\n" + "=" * 76)
     print("當沖限制三分類：三指數AND 開低走高×8% × 市值≤100億 × 周轉率≥0.5%")
-    print("（隔日放空，含停損8%+滑價0.15%）")
+    print("（隔日放空，含停損9%+滑價0.15%）")
     print("=" * 76)
     print(f"{'分類':<16}| {'交易筆數':>6} | {'觸發天數':>6} | {'總損益':>11} | "
           f"{'勝率':>7} | {'Sharpe':>8} | {'最大回撤':>11}")
@@ -834,7 +987,7 @@ def combo_filtered_yearly(regions_map: dict, events: pd.DataFrame, data: dict,
     s = compute_stats(filt)
 
     print("\n" + "=" * 64)
-    print(f"{label}（含停損8%+滑價0.15%）")
+    print(f"{label}（含停損9%+滑價0.15%）")
     print("=" * 64)
     print(f"  交易筆數 : {s['n_trades']}")
     print(f"  觸發天數 : {s['n_days']}")
@@ -961,7 +1114,7 @@ def size_turnover_grids(regions_map: dict, events: pd.DataFrame, data: dict,
     size_grid = [(5, "5億"), (10, "10億"), (20, "20億"), (30, "30億"),
                  (50, "50億"), (100, "100億"), (200, "200億"), (None, "不限")]
     print("\n" + "=" * 76)
-    print("市值 grid：三指數AND 開低走高×8%（只放空市值 <= 門檻；含停損8%+滑價0.15%）")
+    print("市值 grid：三指數AND 開低走高×8%（只放空市值 <= 門檻；含停損9%+滑價0.15%）")
     print("=" * 76)
     print(f"{'門檻':>6} | {'交易筆數':>6} | {'總損益':>11} | {'勝率':>7} | "
           f"{'Sharpe':>8} | {'最大回撤':>11}")
@@ -983,7 +1136,7 @@ def size_turnover_grids(regions_map: dict, events: pd.DataFrame, data: dict,
     turn_grid = [(0.005, "0.5%"), (0.01, "1%"), (0.015, "1.5%"),
                  (0.02, "2%"), (0.03, "3%"), (0.05, "5%"), (None, "不限")]
     print("\n" + "=" * 76)
-    print("周轉率 grid：三指數AND 開低走高×8%（只放空周轉率 >= 門檻；含停損8%+滑價0.15%）")
+    print("周轉率 grid：三指數AND 開低走高×8%（只放空周轉率 >= 門檻；含停損9%+滑價0.15%）")
     print("=" * 76)
     print(f"{'門檻':>6} | {'交易筆數':>6} | {'總損益':>11} | {'勝率':>7} | "
           f"{'Sharpe':>8} | {'最大回撤':>11}")
@@ -1002,26 +1155,35 @@ def size_turnover_grids(regions_map: dict, events: pd.DataFrame, data: dict,
                    "周轉率門檻 grid（三指數AND 開低走高×8%）", out_turnover)
 
 
-def _short_trade(bar: pd.Series, stop_loss_pct) -> tuple:
+def _short_trade(bar: pd.Series, prev_close: float, stop_loss_pct) -> tuple:
     """做空單筆損益 + 是否觸發停損（停損值可變；None 表示不設停損）。
 
+    沿用固定金額下單（_order_shares）與前日收盤停損基準，停損百分比可變。
+
     Args:
-        bar: 個股隔日 OHLC（含 open/high/close）。
+        bar: 個股隔日 OHLC（含 open/high/close/volume）。
+        prev_close: 進出場日的前一日收盤（停損基準）。
         stop_loss_pct: 停損百分比；None 表示不設停損。
 
     Returns:
-        (pnl, stopped) tuple；open/close 非正時回 None。
+        (pnl, stopped) tuple；價格非正、前日收盤缺失或開盤量不足時回 None。
     """
     open_ = float(bar["open"])
     high = float(bar["high"])
     close = float(bar["close"])
     if open_ <= 0 or close <= 0:
         return None
+    if prev_close is None or prev_close != prev_close or prev_close <= 0:
+        return None
 
     entry = open_ * (1 - SLIPPAGE_PCT)
+    shares, sstatus = _order_shares(open_, entry, _bar_volume(bar))
+    if sstatus == "skip_volcap":  # 'capped' 仍成交（部位縮減）
+        return None
+
     stopped = False
     if stop_loss_pct is not None:
-        stop_price = entry * (1 + stop_loss_pct)
+        stop_price = prev_close * (1 + stop_loss_pct)
         if high >= stop_price:
             exit_price = stop_price
             stopped = True
@@ -1030,9 +1192,9 @@ def _short_trade(bar: pd.Series, stop_loss_pct) -> tuple:
     else:
         exit_price = close * (1 + SLIPPAGE_PCT)
 
-    gross = (entry - exit_price) * SHARES
-    cost = ((entry + exit_price) * SHARES * FEE_RATE
-            + entry * SHARES * EFFECTIVE_TAX_RATE)
+    gross = (entry - exit_price) * shares
+    cost = ((entry + exit_price) * shares * FEE_RATE
+            + entry * shares * EFFECTIVE_TAX_RATE)
     return float(gross - cost), stopped
 
 
@@ -1059,7 +1221,8 @@ def _build_trades_stop(events: pd.DataFrame, data: dict,
         if pos >= len(df.index):
             continue
         next_day = df.index[pos]
-        res = _short_trade(df.loc[next_day], stop_loss_pct)
+        res = _short_trade(df.loc[next_day], _prev_close(df, pos),
+                           stop_loss_pct)
         if res is None:
             continue
         pnl, stopped = res
@@ -1167,7 +1330,7 @@ def threshold_grid_with_filters(regions_map: dict, all_gains: pd.DataFrame,
                                 out_path: str) -> None:
     """強勢股漲幅門檻 5%~10% grid（含市值≤100億 + 周轉率≥0.5% 濾網）。
 
-    固定：三指數AND 開低走高、可現股當沖賣、停損 8%、滑價 0.15%。
+    固定：三指數AND 開低走高、可現股當沖賣、停損 9%、滑價 0.15%。
     對每個門檻：取漲幅 [門檻, 9.5%] 的強勢股 → 套市值/周轉率濾網 → 隔日放空回測。
 
     Args:
@@ -1219,7 +1382,7 @@ def threshold_grid_with_filters(regions_map: dict, all_gains: pd.DataFrame,
         return ev[["date", "stock_id"]]
 
     print("\n" + "=" * 78)
-    print("強勢股門檻 grid（三指數AND 開低走高 × 市值≤100億 × 周轉率≥0.5%，停損8%+滑價0.15%）")
+    print("強勢股門檻 grid（三指數AND 開低走高 × 市值≤100億 × 周轉率≥0.5%，停損9%+滑價0.15%）")
     print("=" * 78)
     print(f"{'門檻':>6} | {'交易筆數':>6} | {'總損益':>11} | {'勝率':>7} | "
           f"{'Sharpe':>8} | {'最大回撤':>11}")
@@ -1239,6 +1402,281 @@ def threshold_grid_with_filters(regions_map: dict, all_gains: pd.DataFrame,
 
     plot_dual_axis_line(labels, sharpes, totals,
                         "強勢股門檻 grid（三指數AND 開低走高×小型×高周轉）", out_path)
+
+
+# ===================== 最終策略（Gap 版）grid：停損 / Gap range =====================
+STOPLOSS_GRID_V2 = [0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09,
+                    0.10, None]  # None = 不設停損
+GAP_RANGE_GRID = [
+    (0.0, 0.01, "0%~1%"), (0.0, 0.02, "0%~2%"), (0.0, 0.03, "0%~3%"),
+    (0.0, 0.04, "0%~4%"), (0.0, 0.05, "0%~5%"), (0.0, 0.06, "0%~6%"),
+    (0.0, None, "≥0%(不限)"),
+    (-0.01, 0.04, "-1%~4%"), (-0.02, 0.04, "-2%~4%"), (-0.03, 0.04, "-3%~4%"),
+]
+
+
+def stoploss_grid_v2(events: pd.DataFrame, data: dict,
+                     trading_days: pd.DatetimeIndex, out_path: str,
+                     gap_lo: float = 0.0, gap_hi: float = 0.04) -> None:
+    """停損 grid（前日收盤基準）：固定 Gap 0%~4%，掃各停損百分比。
+
+    每個停損水準重建交易（固定金額 + 開盤量上限 + 前日收盤停損），
+    篩 Gap 濾網後印績效並畫雙 Y 軸圖（Sharpe 左、總損益右）。
+
+    Args:
+        events: 最終策略觸發事件 (date, stock_id)。
+        data: 個股 OHLCV 字典。
+        trading_days: 全市場交易日曆（調整後 Sharpe 分母）。
+        out_path: 圖檔輸出路徑。
+        gap_lo / gap_hi: Gap 濾網下/上限（預設 0%~4%）。
+    """
+    total_days = len(trading_days)
+    print("\n" + "=" * 92)
+    print("停損 grid v2（前日收盤×(1+停損%) 為基準；固定10萬+開盤量1%上限、"
+          "Gap 0%~4%、滑價0.15%）")
+    print("=" * 92)
+    print(f"{'停損%':>6} | {'交易筆數':>6} | {'總損益':>11} | {'勝率':>7} | "
+          f"{'調整後Sharpe':>11} | {'最大回撤':>11} | {'停損觸發':>6}")
+    print("-" * 92)
+
+    labels, sharpes, totals = [], [], []
+    for sl in STOPLOSS_GRID_V2:
+        trades = build_gap_trades_stop(events, data, sl)
+        sub = trades[(trades["gap"] >= gap_lo) & (trades["gap"] < gap_hi)]
+        sub = sub.sort_values("date").reset_index(drop=True)
+        s = compute_stats(sub)
+        daily = sub.groupby("event_date")["pnl"].sum()
+        adj = adjusted_sharpe(daily, total_days)
+        n_stop = int(sub["stopped"].sum()) if not sub.empty else 0
+        label = f"{sl:.0%}" if sl is not None else "不設"
+        wr = f"{s['win_rate']:.2%}" if s["n_trades"] else "-"
+        print(f"{label:>6} | {s['n_trades']:>6} | {s['total_pnl']:>11,.0f} | "
+              f"{wr:>7} | {adj:>11.4f} | {s['max_drawdown']:>11,.0f} | "
+              f"{n_stop:>6}")
+        labels.append(label)
+        sharpes.append(adj)
+        totals.append(s["total_pnl"])
+
+    plot_dual_axis(labels, sharpes, totals,
+                   "停損 grid v2（前日收盤基準，Gap 0%~4%）：Sharpe 左 / 總損益 右",
+                   out_path)
+
+
+def gap_range_grid(events: pd.DataFrame, data: dict,
+                   trading_days: pd.DatetimeIndex, out_path: str) -> None:
+    """Gap range grid：固定停損 9%（前日收盤基準），掃不同 Gap 進場區間。
+
+    先以 9% 停損建一次全事件交易（含 gap），再對各 Gap 區間篩選、計績效，
+    印表並畫雙 Y 軸圖（Sharpe 左、總損益右）。
+
+    Args:
+        events: 最終策略觸發事件 (date, stock_id)。
+        data: 個股 OHLCV 字典。
+        trading_days: 全市場交易日曆（調整後 Sharpe 分母）。
+        out_path: 圖檔輸出路徑。
+    """
+    total_days = len(trading_days)
+    trades = build_gap_trades_stop(events, data, STOP_LOSS_PCT)
+
+    print("\n" + "=" * 84)
+    print("Gap range grid（固定停損9%前日收盤基準、固定10萬+開盤量1%上限、滑價0.15%）")
+    print("=" * 84)
+    print(f"{'Gap範圍':>10} | {'交易筆數':>6} | {'總損益':>11} | {'勝率':>7} | "
+          f"{'調整後Sharpe':>11} | {'最大回撤':>11}")
+    print("-" * 84)
+
+    labels, sharpes, totals = [], [], []
+    for lo, hi, label in GAP_RANGE_GRID:
+        mask = trades["gap"] >= lo
+        if hi is not None:
+            mask &= trades["gap"] < hi
+        sub = trades[mask].sort_values("date").reset_index(drop=True)
+        s = compute_stats(sub)
+        daily = sub.groupby("event_date")["pnl"].sum()
+        adj = adjusted_sharpe(daily, total_days)
+        wr = f"{s['win_rate']:.2%}" if s["n_trades"] else "-"
+        print(f"{label:>10} | {s['n_trades']:>6} | {s['total_pnl']:>11,.0f} | "
+              f"{wr:>7} | {adj:>11.4f} | {s['max_drawdown']:>11,.0f}")
+        labels.append(label)
+        sharpes.append(adj)
+        totals.append(s["total_pnl"])
+
+    plot_dual_axis(labels, sharpes, totals,
+                   "Gap range grid（停損9%前日收盤基準）：Sharpe 左 / 總損益 右",
+                   out_path)
+
+
+# ===================== 開盤量調整倉位 grid（base × N × cap）=====================
+POSITION_BASE_GRID = [50_000, 100_000, 200_000]      # 固定基準金額
+POSITION_AVGDAYS_GRID = [5, 10, 20]                  # 參考均量天數 N
+POSITION_CAPFRAC_GRID = [0.005, 0.01, 0.02]          # 開盤量上限係數
+
+
+def _build_trades_position(events: pd.DataFrame, data: dict,
+                           base_amount: float, avg_days: int, cap_frac: float,
+                           stop_loss_pct=STOP_LOSS_PCT,
+                           gap_lo: float = -0.03, gap_hi: float = 0.04
+                           ) -> pd.DataFrame:
+    """以「開盤量調整倉位」對事件集回測（固定 Gap 濾網 + 前日收盤停損）。
+
+    倉位：
+      實際下單金額 = base_amount × min(1, 當日量 / 前N日均量)，
+                     並不超過 當日量 × 開盤價 × cap_frac；
+      實際股數 = 無條件捨去(下單金額 / 進場價)，最小 1 股。
+    「當日量」以個股日線 volume 近似；「前N日均量」= 進出場日前 N 日 volume 均值。
+
+    Args:
+        events: 事件 (date, stock_id)。
+        data: 個股 OHLCV 字典。
+        base_amount: 固定基準金額。
+        avg_days: 參考均量天數 N。
+        cap_frac: 開盤量上限係數。
+        stop_loss_pct: 停損百分比（前日收盤基準）。
+        gap_lo / gap_hi: Gap 濾網下/上限。
+
+    Returns:
+        DataFrame（event_date, date, stock_id, pnl）；
+        無法計價/量能不足/均量缺失者略過。
+    """
+    records = []
+    for _, row in events.iterrows():
+        event_date = pd.Timestamp(row["date"])
+        stock_id = str(row["stock_id"])
+        df = data.get(stock_id)
+        if df is None:
+            continue
+        pos = df.index.searchsorted(event_date, side="right")
+        if pos >= len(df.index):
+            continue
+        prev_close = _prev_close(df, pos)
+        bar = df.loc[df.index[pos]]
+        open_ = float(bar["open"])
+        high = float(bar["high"])
+        close = float(bar["close"])
+        if open_ <= 0 or close <= 0:
+            continue
+        if prev_close != prev_close or prev_close <= 0:
+            continue
+
+        gap = (open_ - prev_close) / prev_close
+        if not (gap_lo <= gap < gap_hi):
+            continue
+
+        vol_today = _bar_volume(bar)
+        prior = df["volume"].iloc[max(0, pos - avg_days):pos]
+        avg_vol = float(prior.mean()) if len(prior) else float("nan")
+        if avg_vol != avg_vol or avg_vol <= 0:
+            continue
+
+        entry = open_ * (1 - SLIPPAGE_PCT)
+        amount = min(base_amount * min(1.0, vol_today / avg_vol),
+                     vol_today * open_ * cap_frac)
+        if amount < MIN_ORDER_AMOUNT:
+            continue
+        shares = max(1, int(amount / entry))
+
+        stop_price = prev_close * (1 + stop_loss_pct)
+        exit_price = (stop_price if high >= stop_price
+                      else close * (1 + SLIPPAGE_PCT))
+        gross = (entry - exit_price) * shares
+        cost = ((entry + exit_price) * shares * FEE_RATE
+                + entry * shares * EFFECTIVE_TAX_RATE)
+        records.append({"event_date": event_date, "date": df.index[pos],
+                        "stock_id": stock_id, "pnl": float(gross - cost)})
+    return pd.DataFrame(records,
+                        columns=["event_date", "date", "stock_id", "pnl"])
+
+
+def _plot_position_heatmap(rows: list, out_path: str) -> None:
+    """畫倉位 grid 熱力圖：每個上限係數一子圖，X=基準金額、Y=均量天數、色=Sharpe。
+
+    Args:
+        rows: list of dict（含 base, N, cap, adj）。
+        out_path: 圖檔輸出路徑。
+    """
+    lookup = {(r["base"], r["N"], r["cap"]): r["adj"] for r in rows}
+    all_adj = [r["adj"] for r in rows]
+    vmin, vmax = min(all_adj), max(all_adj)
+    mid = (vmin + vmax) / 2
+
+    n = len(POSITION_CAPFRAC_GRID)
+    fig, axes = plt.subplots(1, n, figsize=(5 * n, 5), constrained_layout=True)
+    im = None
+    for k, cap in enumerate(POSITION_CAPFRAC_GRID):
+        ax = axes[k]
+        mat = np.array([[lookup[(b, nn, cap)] for b in POSITION_BASE_GRID]
+                        for nn in POSITION_AVGDAYS_GRID])
+        im = ax.imshow(mat, cmap="viridis", vmin=vmin, vmax=vmax, aspect="auto")
+        ax.set_xticks(range(len(POSITION_BASE_GRID)))
+        ax.set_xticklabels([f"{b // 1000}k" for b in POSITION_BASE_GRID])
+        ax.set_yticks(range(len(POSITION_AVGDAYS_GRID)))
+        ax.set_yticklabels([f"{nn}日" for nn in POSITION_AVGDAYS_GRID])
+        ax.set_xlabel("基準金額")
+        if k == 0:
+            ax.set_ylabel("均量天數 N")
+        ax.set_title(f"上限係數 {cap:.1%}")
+        for i in range(len(POSITION_AVGDAYS_GRID)):
+            for j in range(len(POSITION_BASE_GRID)):
+                ax.text(j, i, f"{mat[i, j]:.3f}", ha="center", va="center",
+                        color="white" if mat[i, j] < mid else "black",
+                        fontsize=9)
+    fig.colorbar(im, ax=axes, label="調整後Sharpe", shrink=0.8)
+    fig.suptitle("開盤量調整倉位 grid：調整後Sharpe（每上限係數一子圖）")
+    fig.savefig(out_path, dpi=120)
+    plt.close(fig)
+    print(f"[plot] 已存 {out_path}")
+
+
+def position_sizing_grid(events: pd.DataFrame, data: dict,
+                         trading_days: pd.DatetimeIndex, out_path: str) -> None:
+    """開盤量調整倉位 grid：base × N × cap 共 27 組，依調整後 Sharpe 排序輸出。
+
+    Args:
+        events: 最終策略觸發事件 (date, stock_id)。
+        data: 個股 OHLCV 字典。
+        trading_days: 全市場交易日曆（調整後 Sharpe 分母）。
+        out_path: 熱力圖輸出路徑。
+    """
+    total_days = len(trading_days)
+    rows = []
+    for base in POSITION_BASE_GRID:
+        for nn in POSITION_AVGDAYS_GRID:
+            for cap in POSITION_CAPFRAC_GRID:
+                trades = _build_trades_position(events, data, base, nn, cap)
+                sub = trades.sort_values("date")
+                s = compute_stats(sub)
+                daily = (sub.groupby("event_date")["pnl"].sum()
+                         if not sub.empty else pd.Series(dtype=float))
+                rows.append({
+                    "base": base, "N": nn, "cap": cap,
+                    "n_trades": s["n_trades"], "total_pnl": s["total_pnl"],
+                    "win_rate": s["win_rate"],
+                    "adj": adjusted_sharpe(daily, total_days),
+                    "max_drawdown": s["max_drawdown"],
+                })
+
+    rows.sort(key=lambda r: r["adj"], reverse=True)
+
+    print("\n" + "=" * 96)
+    print("開盤量調整倉位 grid（Gap -3%~4%、停損9%前日收盤基準、滑價0.15%；"
+          "依調整後Sharpe 排序）")
+    print("=" * 96)
+    print(f"{'基準金額':>8} | {'均量N':>5} | {'上限係數':>6} | {'交易筆數':>6} | "
+          f"{'總損益':>11} | {'勝率':>7} | {'調整後Sharpe':>11} | {'最大回撤':>11}")
+    print("-" * 96)
+    for r in rows:
+        wr = f"{r['win_rate']:.2%}" if r["n_trades"] else "-"
+        print(f"{r['base']:>8,} | {r['N']:>5} | {r['cap']:>6.1%} | "
+              f"{r['n_trades']:>6} | {r['total_pnl']:>11,.0f} | {wr:>7} | "
+              f"{r['adj']:>11.4f} | {r['max_drawdown']:>11,.0f}")
+
+    print("\n前 5 名參數組合（依調整後Sharpe）：")
+    for i, r in enumerate(rows[:5], start=1):
+        print(f"  {i}. 基準 {r['base']:,} × 均量{r['N']}日 × 上限{r['cap']:.1%}"
+              f" → Sharpe {r['adj']:.4f}、總損益 {r['total_pnl']:,.0f}、"
+              f"回撤 {r['max_drawdown']:,.0f}（{r['n_trades']} 筆）")
+
+    _plot_position_heatmap(rows, out_path)
 
 
 def main() -> None:

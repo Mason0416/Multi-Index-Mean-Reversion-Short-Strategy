@@ -28,6 +28,12 @@
 | `backtest.py` | `DayTradingBacktester`（單股票當沖回測引擎） | 已被 `portfolio_backtest.py`（投資組合版）取代 |
 | `signals.py` | 早期單股訊號產生範本（generate_signals_matrix） | 已被 `strategy.py` / `index_region_backtest.py` 的 region 訊號取代 |
 | `test_index_data.py` | 指數資料源（TAIEX/TPEx）可用性與跳空統計探測 | 一次性探測腳本，結論已併入 `index_region_backtest.py` |
+| `test_broker.py` | 分點籌碼資料（TradingDailyReport）可用性與欄位探測 | 一次性資料可行性測試，結論已併入 `broker_analysis.py` |
+| `test_size_turnover.py` | 市值／周轉率資料（MarketValue、成交量）可用性與計算驗證 | 一次性資料可行性測試，結論已併入 `index_region_backtest.py` 濾網 |
+| `test_tpex_intraday.py` | 櫃買 5 秒盤中指數（`TaiwanStockEvery5SecondsIndex` / `TPExIndex`）存在性、欄位與歷史覆蓋探測 | 一次性資料可行性測試，結論已併入 `tpex_timing_analysis.py` |
 
+> 上述 `test_*.py` 皆為**資料可行性測試腳本**：確認 FinMind 資料集存在性、
+> 欄位格式、覆蓋範圍後即完成階段性任務，不再需要重複執行，故封存於此。
+>
 > 註：`test_pipeline.py` 與 `test_event_minute.py` 在封存時已不存在於專案中，
 > 僅在此處留存說明備查。
