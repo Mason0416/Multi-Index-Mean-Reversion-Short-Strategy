@@ -1,4 +1,4 @@
-"""最終策略完整回測（v6：TX AND TPEx、Gap -3%~不限；濾網取自 filter_grid 探索）。
+"""最終策略完整回測（v7：TX AND TPEx、Gap -3%~不限、連續函數市值分級倉位）。
 
 策略：TX AND TPEx「開低走高」當日 → 隔日放空當日強勢股
   - TX 用日線 open 判斷 region；
@@ -9,9 +9,11 @@
   - 開盤 Gap 濾網：-3% ~ 不限（下限 -3%、無上限）
   - 進場：隔日開盤放空；出場：隔日收盤回補
   - 停損 9%（前日收盤 × 1.09 為基準）、單邊滑價 0.15%、手續費六折+當沖稅二折
-  - 倉位（基準金額 + 開盤成交額流動性上限）：
-      下單金額 = min(1,000,000, 當日量 × 開盤價 × 10%)，
+  - 倉位（v7：連續函數市值分級，見 CHANGELOG v7 與 README §3.18）：
+      倍數 = min(2.0, max(0.3, 市值(億)/100))
+      下單金額 = min(100萬 × 1.536 × 倍數, 當日量 × 開盤價 × 10%)
       股數 = 無條件捨去(金額 / 進場價)，< 1 股略過
+      （下單金額與市值成正比、封頂2倍、下限0.3倍；1.536 為報酬中性校準常數）
 
 cache-only 執行：個股日線與 TPEx 5 秒資料皆讀本地快取，不重抓 API。
 
@@ -60,9 +62,13 @@ TURNOVER_THRESHOLD = 0.01                    # 周轉率下限 1%
 GAP_LO = -0.03
 GAP_HI = float("inf")
 
-# 倉位（基準金額 + 開盤成交額流動性上限）
+# 倉位（v7：連續函數市值分級 + 開盤成交額流動性上限）
 POSITION_BASE = 1_000_000        # 基準金額（元/筆）
 POSITION_VOL_FRAC = 0.10         # 開盤成交額可塞比例（流動性上限）
+MCAP_REF = 100e8                 # 下單倍數 = 市值 / 100億
+MCAP_MULT_LO = 0.3               # 倍數下限（避免極小市值股部位過小）
+MCAP_MULT_HI = 2.0               # 倍數上限（避免超大市值股部位過大；=市值上限自然邊界）
+MCAP_K = 1.536                   # 報酬中性校準常數（使平均下單金額 ≈ v6 的 98萬）
 
 
 def get_index_frames(api) -> dict:
@@ -143,12 +149,65 @@ def get_final_events(api, data: dict,
     ev["turnover"] = turn_vals
     ev = ev[(ev["market_value"] <= MARKET_VALUE_THRESHOLD)
             & (ev["turnover"] >= TURNOVER_THRESHOLD)]
-    return ev[["date", "stock_id"]].sort_values(
+    return ev[["date", "stock_id", "market_value"]].sort_values(
         ["date", "stock_id"]).reset_index(drop=True)
 
 
+def build_final_trades(events: pd.DataFrame, data: dict) -> pd.DataFrame:
+    """v7 交易建構：連續函數市值分級倉位 + Gap 濾網 + 前日收盤停損。
+
+    倉位：倍數 = clip(市值/100億, 0.3, 2.0)；
+    下單金額 = min(100萬 × 1.536 × 倍數, 當日量 × 開盤價 × 10%)；
+    股數 = 無條件捨去(金額 / 進場價)，< 1 股略過。其餘（進出場/停損/成本）同 v6。
+
+    Args:
+        events: get_final_events 輸出（含 date, stock_id, market_value）。
+        data: 個股 OHLCV 字典。
+
+    Returns:
+        DataFrame（event_date, date, stock_id, pnl）。
+    """
+    records = []
+    for _, row in events.iterrows():
+        event_date = pd.Timestamp(row["date"])
+        stock_id = str(row["stock_id"])
+        df = data.get(stock_id)
+        if df is None:
+            continue
+        pos = df.index.searchsorted(event_date, side="right")
+        if pos >= len(df.index):
+            continue
+        prev_close = irb._prev_close(df, pos)  # noqa: SLF001
+        bar = df.loc[df.index[pos]]
+        open_ = float(bar["open"])
+        high = float(bar["high"])
+        close = float(bar["close"])
+        if open_ <= 0 or close <= 0 or prev_close != prev_close or prev_close <= 0:
+            continue
+        if (open_ - prev_close) / prev_close < GAP_LO:      # Gap -3%~不限
+            continue
+
+        mult = min(MCAP_MULT_HI,
+                   max(MCAP_MULT_LO, float(row["market_value"]) / MCAP_REF))
+        amount = min(POSITION_BASE * MCAP_K * mult,
+                     irb._bar_volume(bar) * open_ * POSITION_VOL_FRAC)  # noqa: SLF001
+        entry = open_ * (1 - irb.SLIPPAGE_PCT)
+        shares = int(amount / entry)
+        if shares < 1:
+            continue
+        stop_price = prev_close * (1 + irb.STOP_LOSS_PCT)
+        exit_price = (stop_price if high >= stop_price
+                      else close * (1 + irb.SLIPPAGE_PCT))
+        gross = (entry - exit_price) * shares
+        cost = ((entry + exit_price) * shares * irb.FEE_RATE
+                + entry * shares * irb.EFFECTIVE_TAX_RATE)
+        records.append({"event_date": event_date, "date": df.index[pos],
+                        "stock_id": stock_id, "pnl": float(gross - cost)})
+    return pd.DataFrame(records,
+                        columns=["event_date", "date", "stock_id", "pnl"])
+
+
 # 活躍比例調整後 Sharpe 的正式定義在 index_region_backtest，此處沿用（單一來源）。
-# 倉位/Gap/停損整合的交易建構見 irb._build_trades_position。
 adjusted_sharpe = irb.adjusted_sharpe
 
 
@@ -254,9 +313,9 @@ def print_final_summary(trades: pd.DataFrame,
     calmar = (s["total_pnl"] / abs(dd)) if dd != 0 else float("nan")
 
     print("\n" + "=" * 56)
-    print(f"最終策略摘要（{' AND '.join(SIGNAL_COMBO)} 開低走高；"
+    print(f"最終策略摘要 v7（{' AND '.join(SIGNAL_COMBO)} 開低走高；"
           f"漲幅≥{STRONG_STOCK_MIN:.0%} × 市值≤{MARKET_VALUE_THRESHOLD / 1e8:.0f}億"
-          f" × 周轉≥{TURNOVER_THRESHOLD:.0%} × Gap {GAP_LO:.0%}~不限）")
+          f" × 周轉≥{TURNOVER_THRESHOLD:.0%} × Gap {GAP_LO:.0%}~不限；連續市值倉位）")
     print("=" * 56)
     print(f"交易筆數：{s['n_trades']}")
     print(f"觸發天數：{s['n_days']}")
@@ -270,7 +329,7 @@ def print_final_summary(trades: pd.DataFrame,
 
 
 def main() -> None:
-    """執行最終策略（TX AND TPEx、Gap -3%~不限、新濾網）並輸出摘要、逐年與圖。"""
+    """執行最終策略 v7（TX AND TPEx、Gap -3%~不限、連續市值倉位）並輸出摘要、逐年與圖。"""
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     load_dotenv()
     api = irb.get_loader()
@@ -282,10 +341,8 @@ def main() -> None:
     events = get_final_events(api, data)
     print(f"最終策略觸發事件：{len(events)} 筆")
 
-    # SIGNAL_COMBO AND 事件 + 開盤量流動性上限倉位 + 前日收盤停損 + Gap -3%~不限。
-    trades = irb._build_trades_position(  # noqa: SLF001
-        events, data, POSITION_BASE, POSITION_VOL_FRAC,
-        stop_loss_pct=irb.STOP_LOSS_PCT, gap_lo=GAP_LO, gap_hi=GAP_HI)
+    # 連續函數市值分級倉位 + 前日收盤停損 + Gap -3%~不限。
+    trades = build_final_trades(events, data)
     trades = trades.sort_values(["date", "stock_id"]).reset_index(drop=True)
 
     print_final_summary(trades, trading_days)

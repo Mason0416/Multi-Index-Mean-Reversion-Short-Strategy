@@ -31,6 +31,7 @@
 | `test_broker.py` | 分點籌碼資料（TradingDailyReport）可用性與欄位探測 | 一次性資料可行性測試，結論已併入 `broker_analysis.py` |
 | `test_size_turnover.py` | 市值／周轉率資料（MarketValue、成交量）可用性與計算驗證 | 一次性資料可行性測試，結論已併入 `index_region_backtest.py` 濾網 |
 | `test_tpex_intraday.py` | 櫃買 5 秒盤中指數（`TaiwanStockEvery5SecondsIndex` / `TPExIndex`）存在性、欄位與歷史覆蓋探測 | 一次性資料可行性測試，結論已併入 `tpex_timing_analysis.py` |
+| `atr_position_sizing.py` / `atr_reverse_position_sizing.py` | ATR波動度倉位（正向/反向）：測試證明兩個方向皆劣於v6等權方案，已放棄 | 波動度非有用倉位訊號；v6 固定金額+流動性上限為最優，故不採用 |
 
 > 上述 `test_*.py` 皆為**資料可行性測試腳本**：確認 FinMind 資料集存在性、
 > 欄位格式、覆蓋範圍後即完成階段性任務，不再需要重複執行，故封存於此。
