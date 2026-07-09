@@ -1,18 +1,18 @@
-"""隔日開盤 Gap 分析：把最終策略事件依 Gap 分桶，各桶獨立回測。
+"""隔日開盤 Gap 區間分析（最新策略參數）。
 
-沿用最終策略的所有觸發條件（cache-only，不重抓資料）：
-  - 三指數 AND 開低走高（TX、TAIEX 用日線 open；TPEx 用 09:07:00 的 5 秒盤中價）
-  - 強勢股：當日漲幅 8%~9.5%、市值 ≤ 100 億、周轉率 ≥ 0.5%、可現股當沖賣
-  - 時間範圍：2015-01-01 ~ 2026-06-01
+沿用 main_final 的最終策略事件與倉位（cache-only，不重抓）：
+  - 三指數 AND 開低走高（TPEx 09:07:00）
+  - 強勢股 5%~9.5%、市值 ≤200億、周轉率 ≥1%、可現股當沖賣
+  - 停損 前日收盤 × 1.09、倉位 min(100萬, 當日開盤成交額 × 10%)、
+    單邊滑價 0.15%、手續費六折 + 當沖稅二折
 
-對每筆事件 (date=T, stock_id) 計算隔日開盤 Gap：
-    Gap = (T+1 日 open − T 日 close) / T 日 close
-依 Gap 分到 7 個區間（A~G），每個區間跑一次獨立的「隔日開盤放空、收盤回補」
-回測（停損 9% 前日收盤基準、單邊滑價 0.15%、手續費六折 + 當沖稅二折、
-每筆固定 10 萬元並受開盤量 1% 上限），
-比較各 Gap 區間的績效，找出訊號最強的 Gap 帶。
+把（未加 Gap 濾網的）交易依隔日開盤 Gap 分成 7 個單一桶（A~G），
+再測 6 個連續合併範圍，比較各自的 Calmar / Sharpe 等指標，找最佳 Gap 區間。
 
-輸出：摘要表、熱力圖（output/gap_heatmap.png）、高原區偵測。
+Gap = (T+1 日 open − T 日 close) / T 日 close。
+
+輸出：單一桶表、連續範圍表、output/gap_range_v2.png（X=單一桶、色=Calmar，
+標連續高原區），並印出「單一桶最佳」與「連續範圍最佳」。
 
 執行：python gap_analysis.py
 """
@@ -37,143 +37,120 @@ plt.rcParams["font.sans-serif"] = [
 plt.rcParams["axes.unicode_minus"] = False
 
 OUTPUT_DIR = "output"
+MIN_SAMPLE = 30                 # 事件數 < 此值標「樣本不足」（不列入最佳/高原）
 
-# Gap 分桶：(標籤, 範圍說明)，順序即 X 軸順序。
-BUCKETS = [
-    ("A", "< -2%"),
-    ("B", "-2% ~ 0%"),
-    ("C", "0% ~ 2%"),
-    ("D", "2% ~ 4%"),
-    ("E", "4% ~ 6%"),
-    ("F", "6% ~ 8%"),
-    ("G", "≥ 8%"),
-]
+# 7 個單一桶（左閉右開）：(標籤, 範圍說明)
+BUCKETS = [("A", "< -2%"), ("B", "-2% ~ 0%"), ("C", "0% ~ 2%"),
+           ("D", "2% ~ 4%"), ("E", "4% ~ 6%"), ("F", "6% ~ 8%"), ("G", "≥ 8%")]
 BUCKET_LABELS = [b[0] for b in BUCKETS]
-# pd.cut 用的邊界（左閉右開 right=False）：對應 A..G。
 BUCKET_BINS = [-np.inf, -0.02, 0.0, 0.02, 0.04, 0.06, 0.08, np.inf]
 
-MIN_SAMPLE = 10          # 事件數低於此值視為樣本不足
-PLATEAU_FRAC = 0.8       # 高原門檻＝峰值 Sharpe 的此比例
-PLATEAU_MIN_RUN = 2      # 高原至少需連續幾個相鄰區間
+# 連續合併範圍：(下限, 上限或 None=不限, 標籤)
+CONTINUOUS_RANGES = [
+    (-0.02, 0.04, "-2%~4%"), (-0.03, 0.04, "-3%~4%"), (-0.02, 0.02, "-2%~2%"),
+    (0.0, 0.04, "0%~4%"), (0.0, 0.02, "0%~2%"), (-0.03, None, "-3%~不限"),
+]
 
-# Gap 濾網：只在 GAP_FILTER_LO <= Gap < GAP_FILTER_HI 才進場（即 C+D 桶）。
-GAP_FILTER_LO = 0.0
-GAP_FILTER_HI = 0.04
+PLATEAU_FRAC = 0.8              # 高原門檻＝峰值 Calmar 的此比例
+PLATEAU_MIN_RUN = 2            # 高原至少需連續幾個相鄰桶
 
 
 def build_gap_trades(events: pd.DataFrame, data: dict) -> pd.DataFrame:
-    """對每筆事件計算隔日開盤 Gap 與「隔日放空」損益。
-
-    對事件 (date=T, stock_id)：
-      prev_close = T 日收盤；next_bar = T+1 日 OHLC。
-      Gap = (next_bar.open − prev_close) / prev_close。
-      pnl = irb._short_trade_pnl(next_bar, prev_close)（與最終策略同一套邏輯）。
+    """以最新倉位建交易（不加 Gap 濾網），並附每筆隔日開盤 Gap。
 
     Args:
-        events: 事件 (date, stock_id)。
-        data: dict[stock_id -> 標準 OHLCV]。
+        events: 事件 (date, stock_id)（mf.get_final_events 輸出）。
+        data: 個股 OHLCV 字典。
 
     Returns:
-        DataFrame（event_date, date, stock_id, gap, pnl）；
-        缺 T 日或 T+1 日資料、價格非正、pnl 為 NaN 者略過。
+        DataFrame（event_date, date, stock_id, pnl, gap）。
     """
-    records = []
-    for _, row in events.iterrows():
-        event_date = pd.Timestamp(row["date"])
-        stock_id = str(row["stock_id"])
-        df = data.get(stock_id)
-        if df is None or event_date not in df.index:
-            continue
-
-        prev_close = float(df.loc[event_date, "close"])
-        pos = df.index.searchsorted(event_date, side="right")
-        if pos >= len(df.index):
-            continue
-        next_day = df.index[pos]
-        bar = df.loc[next_day]
-        open_ = float(bar["open"])
-        if prev_close <= 0 or open_ <= 0:
-            continue
-
-        # 沿用最終策略同一 PnL（固定金額下單 + 前日收盤停損）；
-        # prev_close 即 T 日收盤，與 gap 分母一致。
-        pnl, status = irb._short_trade_pnl(bar, prev_close)  # noqa: SLF001
-        if status not in ("ok", "capped"):  # capped 仍成交（部位縮減）
-            continue
-
-        records.append({
-            "event_date": event_date, "date": next_day, "stock_id": stock_id,
-            "gap": (open_ - prev_close) / prev_close, "pnl": pnl,
-        })
-    return pd.DataFrame(
-        records, columns=["event_date", "date", "stock_id", "gap", "pnl"])
+    trades = irb._build_trades_position(  # noqa: SLF001
+        events, data, mf.POSITION_BASE, mf.POSITION_VOL_FRAC,
+        stop_loss_pct=irb.STOP_LOSS_PCT,
+        gap_lo=float("-inf"), gap_hi=float("inf"))
+    gaps = []
+    for _, row in trades.iterrows():
+        df = data[str(row["stock_id"])]
+        prev_close = float(df.loc[row["event_date"], "close"])
+        open_ = float(df.loc[row["date"], "open"])
+        gaps.append((open_ - prev_close) / prev_close
+                    if prev_close > 0 else np.nan)
+    trades = trades.copy()
+    trades["gap"] = gaps
+    return trades
 
 
-def assign_buckets(trades: pd.DataFrame) -> pd.DataFrame:
-    """依 gap 欄位把交易分到 A~G 桶（左閉右開）。
+def combo_stats(sub: pd.DataFrame, total_days: int) -> dict:
+    """計算一組交易的指標（含 Calmar 與均比損益）。
 
     Args:
-        trades: build_gap_trades 輸出（需含 gap 欄）。
+        sub: 該桶/範圍的交易（含 event_date, date, pnl）。
+        total_days: 全市場交易日數（調整後 Sharpe 分母）。
 
     Returns:
-        原 DataFrame 加一欄 bucket（Categorical，序為 A..G）。
+        dict：n_trades, n_days, total_pnl, max_drawdown, calmar, win_rate,
+        adj_sharpe, avg_pnl。最大回撤為 0 時 calmar 為 NaN。
     """
-    out = trades.copy()
-    out["bucket"] = pd.cut(out["gap"], bins=BUCKET_BINS, labels=BUCKET_LABELS,
-                           right=False)
-    return out
-
-
-def bucket_stats(bucket_df: pd.DataFrame, total_trading_days: int) -> dict:
-    """計算單一 Gap 桶的績效（Sharpe 為活躍比例調整後版本）。
-
-    Args:
-        bucket_df: 該桶的交易（含 event_date, date, gap, pnl）。
-        total_trading_days: 全市場交易日數（調整後 Sharpe 的分母基準）。
-
-    Returns:
-        dict：n_trades, total_pnl, win_rate, adj_sharpe, max_drawdown, avg_gap。
-    """
-    if bucket_df.empty:
-        return {"n_trades": 0, "total_pnl": 0.0, "win_rate": float("nan"),
-                "adj_sharpe": 0.0, "max_drawdown": 0.0, "avg_gap": float("nan")}
-
-    ordered = bucket_df.sort_values("date")
-    base = irb.compute_stats(ordered)          # 提供筆數/損益/勝率/回撤
-    daily = ordered.groupby("event_date")["pnl"].sum()
-    adj = mf.adjusted_sharpe(daily, total_trading_days)
+    ordered = sub.sort_values(["date", "stock_id"])
+    base = irb.compute_stats(ordered)
+    daily = (ordered.groupby("event_date")["pnl"].sum()
+             if not ordered.empty else pd.Series(dtype=float))
+    dd = base["max_drawdown"]
+    n = base["n_trades"]
     return {
-        "n_trades": base["n_trades"],
-        "total_pnl": base["total_pnl"],
+        "n_trades": n, "n_days": base["n_days"],
+        "total_pnl": base["total_pnl"], "max_drawdown": dd,
+        "calmar": (base["total_pnl"] / abs(dd)) if dd != 0 else float("nan"),
         "win_rate": base["win_rate"],
-        "adj_sharpe": adj,
-        "max_drawdown": base["max_drawdown"],
-        "avg_gap": float(bucket_df["gap"].mean()),
+        "adj_sharpe": irb.adjusted_sharpe(daily, total_days),
+        "avg_pnl": (base["total_pnl"] / n) if n else 0.0,
     }
 
 
-def detect_plateau(sharpes: list, valid: list, frac: float = PLATEAU_FRAC,
-                   min_run: int = PLATEAU_MIN_RUN) -> dict:
-    """在有序 Gap 區間上找 Sharpe 高原區（連續 >= 峰值×frac 的最長區塊）。
-
-    僅計樣本足夠（valid=True）的區間；樣本不足者以 -inf 屏蔽，不能成為高原。
+def print_stats_table(title: str, rows: list) -> None:
+    """印出指標表（事件筆數/觸發天數/總損益/最大回撤/Calmar/勝率/Sharpe/均比）。
 
     Args:
-        sharpes: 各區間調整後 Sharpe（與 BUCKET_LABELS 對齊）。
-        valid: 各區間樣本是否足夠（bool 清單）。
-        frac: 高原門檻＝峰值 Sharpe 的此比例。
-        min_run: 高原至少需連續幾個相鄰區間。
+        title: 表頭。
+        rows: list of (label, stats dict)。
+    """
+    print("\n" + "=" * 100)
+    print(title)
+    print("=" * 100)
+    print(f"{'區間':<12}| {'事件筆數':>6} | {'觸發天數':>6} | {'總損益':>12} | "
+          f"{'最大回撤':>12} | {'Calmar':>7} | {'勝率':>7} | "
+          f"{'調整後Sharpe':>11} | {'均比損益':>9}")
+    print("-" * 100)
+    for label, s in rows:
+        wr = f"{s['win_rate']:.2%}" if s["n_trades"] else "-"
+        calmar = "NaN" if s["calmar"] != s["calmar"] else f"{s['calmar']:.2f}"
+        warn = "  ⚠樣本不足" if 0 < s["n_trades"] < MIN_SAMPLE else ""
+        print(f"{label:<12}| {s['n_trades']:>6} | {s['n_days']:>6} | "
+              f"{s['total_pnl']:>12,.0f} | {s['max_drawdown']:>12,.0f} | "
+              f"{calmar:>7} | {wr:>7} | {s['adj_sharpe']:>11.4f} | "
+              f"{s['avg_pnl']:>9,.0f}{warn}")
+
+
+def detect_plateau(calmars: list, valid: list, frac: float = PLATEAU_FRAC,
+                   min_run: int = PLATEAU_MIN_RUN) -> dict:
+    """在有序單一桶上找 Calmar 高原（連續 >= 峰值×frac 的最長區塊）。
+
+    僅計樣本足夠且 Calmar 有效（非 NaN）的桶；其餘以 -inf 屏蔽。
+
+    Args:
+        calmars: 各桶 Calmar（與 BUCKET_LABELS 對齊）。
+        valid: 各桶是否樣本足夠（bool 清單）。
+        frac / min_run: 高原門檻比例、最少連續桶數。
 
     Returns:
-        dict：start, end, avg_sharpe, thr, peak；無高原時回 None。
+        dict：start, end, start_idx, end_idx, avg_calmar；無高原回 None。
     """
-    s = np.array([sh if v else -np.inf for sh, v in zip(sharpes, valid)],
-                 dtype=float)
-    if not np.isfinite(s).any() or np.nanmax(s) <= 0:
+    s = np.array([c if (v and c == c) else -np.inf
+                  for c, v in zip(calmars, valid)], dtype=float)
+    if not np.isfinite(s).any() or np.nanmax(s[np.isfinite(s)]) <= 0:
         return None
-
-    peak = float(np.max(s[np.isfinite(s)]))
-    thr = peak * frac
+    thr = float(np.max(s[np.isfinite(s)])) * frac
 
     best_start, best_end, best_len = None, None, 0
     start = None
@@ -184,218 +161,134 @@ def detect_plateau(sharpes: list, valid: list, frac: float = PLATEAU_FRAC,
                 best_start, best_end, best_len = start, i, i - start + 1
         else:
             start = None
-
     if best_start is None or best_len < min_run:
         return None
-    avg = float(np.mean([sharpes[i] for i in range(best_start, best_end + 1)]))
     return {"start": BUCKET_LABELS[best_start], "end": BUCKET_LABELS[best_end],
             "start_idx": best_start, "end_idx": best_end,
-            "avg_sharpe": avg, "thr": thr, "peak": peak}
+            "avg_calmar": float(np.mean(
+                [calmars[i] for i in range(best_start, best_end + 1)]))}
 
 
-def print_summary(rows: list) -> None:
-    """印出各 Gap 區間的績效摘要表，並對樣本不足者標警告。
-
-    Args:
-        rows: list of (label, range_str, stats dict)。
-    """
-    print("\n" + "=" * 92)
-    print("隔日開盤 Gap 分區回測摘要（隔日放空，含停損9%+滑價0.15%；Sharpe=調整後）")
-    print("=" * 92)
-    print(f"{'區間':<4}| {'範圍':<10}| {'事件筆數':>6} | {'平均Gap':>7} | "
-          f"{'總損益':>11} | {'勝率':>7} | {'Sharpe':>8} | {'最大回撤':>11}")
-    print("-" * 92)
-    for label, rng, s in rows:
-        wr = f"{s['win_rate']:.2%}" if s["n_trades"] else "-"
-        avg_gap = f"{s['avg_gap']:.2%}" if s["n_trades"] else "-"
-        warn = "  ⚠樣本不足" if 0 < s["n_trades"] < MIN_SAMPLE else ""
-        print(f"{label:<4}| {rng:<10}| {s['n_trades']:>6} | {avg_gap:>7} | "
-              f"{s['total_pnl']:>11,.0f} | {wr:>7} | {s['adj_sharpe']:>8.4f} | "
-              f"{s['max_drawdown']:>11,.0f}{warn}")
-
-
-def plot_gap_heatmap(rows: list, plateau: dict, out_path: str) -> None:
-    """畫 Gap 區間的 Sharpe 熱力柱狀圖 + 總損益折線（右軸），標出高原區。
-
-    柱高與柱色皆表 Sharpe（調整後），右軸折線為總損益；樣本不足區間標記文字。
+def plot_gap_calmar(bucket_rows: list, plateau: dict, out_path: str) -> None:
+    """畫單一桶 Calmar 柱狀圖（色=Calmar），標高原區。
 
     Args:
-        rows: list of (label, range_str, stats dict)（順序 A..G）。
+        bucket_rows: list of (label, range_str, stats)（順序 A..G）。
         plateau: detect_plateau 輸出（None 表無高原）。
         out_path: 圖檔輸出路徑。
     """
-    labels = [r[0] for r in rows]
-    ranges = [r[1] for r in rows]
-    sharpes = [r[2]["adj_sharpe"] for r in rows]
-    totals = [r[2]["total_pnl"] for r in rows]
-    counts = [r[2]["n_trades"] for r in rows]
+    labels = [f"{lab}\n{rng}" for lab, rng, _ in bucket_rows]
+    calmars = np.array([s["calmar"] for _, _, s in bucket_rows], dtype=float)
+    counts = [s["n_trades"] for _, _, s in bucket_rows]
     x = np.arange(len(labels))
 
-    fig, ax1 = plt.subplots(figsize=(13, 7))
-    norm = plt.Normalize(min(sharpes), max(sharpes))
-    colors = plt.cm.viridis(norm(sharpes))
-    ax1.bar(x, sharpes, color=colors, edgecolor="black", linewidth=0.6,
-            zorder=2)
-    ax1.axhline(0, color="gray", linestyle="--", linewidth=1)
-    ax1.set_ylabel("Sharpe（調整後）")
-    ax1.set_xlabel("隔日開盤 Gap 區間")
+    finite = calmars[np.isfinite(calmars)]
+    vmin, vmax = (finite.min(), finite.max()) if finite.size else (0.0, 1.0)
+    norm = plt.Normalize(vmin, vmax)
+    heights = np.where(np.isfinite(calmars), calmars, 0.0)
+    colors = [plt.cm.viridis(norm(c)) if np.isfinite(c) else "lightgray"
+              for c in calmars]
 
-    # 高原區陰影
+    fig, ax = plt.subplots(figsize=(13, 7))
+    ax.bar(x, heights, color=colors, edgecolor="black", linewidth=0.6, zorder=2)
+    ax.axhline(0, color="gray", linestyle="--", linewidth=1)
     if plateau is not None:
-        ax1.axvspan(plateau["start_idx"] - 0.5, plateau["end_idx"] + 0.5,
-                    color="orange", alpha=0.15, zorder=1,
-                    label=(f"高原區 {plateau['start']}~{plateau['end']}"
-                           f"（平均 {plateau['avg_sharpe']:.2f}）"))
+        ax.axvspan(plateau["start_idx"] - 0.5, plateau["end_idx"] + 0.5,
+                   color="orange", alpha=0.15, zorder=1,
+                   label=(f"高原區 {plateau['start']}~{plateau['end']}"
+                          f"（平均 Calmar {plateau['avg_calmar']:.2f}）"))
+        ax.legend(loc="upper left")
+    for i, (c, n) in enumerate(zip(calmars, counts)):
+        txt = "NaN" if not np.isfinite(c) else f"{c:.2f}"
+        weak = "*" if 0 < n < MIN_SAMPLE else ""
+        y = (heights[i] if heights[i] >= 0 else 0)
+        ax.text(i, y + 0.02 * max(1, vmax), f"{txt}{weak}\nn={n}",
+                ha="center", va="bottom", fontsize=8)
 
-    # 樣本不足標記
-    for i, (n, sh) in enumerate(zip(counts, sharpes)):
-        if 0 <= n < MIN_SAMPLE:
-            y = sh + (0.02 if sh >= 0 else -0.06) * max(1, abs(max(sharpes)))
-            ax1.text(x[i], y, "樣本不足", ha="center", va="bottom",
-                     fontsize=8, color="tab:red", rotation=0, zorder=4)
-
-    # 右軸：總損益折線
-    ax2 = ax1.twinx()
-    ax2.plot(x, totals, color="tab:red", marker="o", linewidth=1.5,
-             zorder=3, label="總損益")
-    ax2.set_ylabel("總損益（元）", color="tab:red")
-    ax2.tick_params(axis="y", labelcolor="tab:red")
-
-    ax1.set_xticks(x)
-    ax1.set_xticklabels([f"{lab}\n{rng}" for lab, rng in zip(labels, ranges)])
-    ax1.set_title("隔日開盤 Gap 區間：Sharpe（柱/顏色）與總損益（折線）")
-
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels)
+    ax.set_xlabel("隔日開盤 Gap 單一桶")
+    ax.set_ylabel("Calmar（總損益/|最大回撤|）")
+    ax.set_title("Gap 單一桶 Calmar（色=Calmar；* = 樣本不足 <30筆）")
     sm = ScalarMappable(norm=norm, cmap="viridis")
     sm.set_array([])
-    cbar = fig.colorbar(sm, ax=ax2, pad=0.10, fraction=0.045)
-    cbar.set_label("Sharpe（調整後）")
-
-    lines_labels = ax1.get_legend_handles_labels()
-    if lines_labels[0]:
-        ax1.legend(loc="upper left")
+    fig.colorbar(sm, ax=ax, label="Calmar")
     fig.tight_layout()
     fig.savefig(out_path, dpi=120)
     plt.close(fig)
     print(f"[plot] 已存 {out_path}")
 
 
-def version_stats(trades: pd.DataFrame, total_trading_days: int) -> dict:
-    """計算某版本交易集的完整績效（含觸發天數與調整後 Sharpe）。
-
-    Args:
-        trades: 該版本的交易（含 event_date, date, pnl）。
-        total_trading_days: 全市場交易日數（調整後 Sharpe 的分母基準）。
-
-    Returns:
-        dict：n_trades, n_days, total_pnl, win_rate, adj_sharpe, max_drawdown。
-    """
-    ordered = trades.sort_values("date")
-    base = irb.compute_stats(ordered)
-    daily = ordered.groupby("event_date")["pnl"].sum() if not ordered.empty \
-        else pd.Series(dtype=float)
-    return {
-        "n_trades": base["n_trades"],
-        "n_days": base["n_days"],
-        "total_pnl": base["total_pnl"],
-        "win_rate": base["win_rate"],
-        "adj_sharpe": mf.adjusted_sharpe(daily, total_trading_days),
-        "max_drawdown": base["max_drawdown"],
-    }
-
-
-def print_version_comparison(rows: list) -> None:
-    """印出「原版 vs Gap 濾網版本」的績效對比表。
-
-    Args:
-        rows: list of (版本標籤, version_stats 輸出 dict)。
-    """
-    print("\n" + "=" * 96)
-    print("Gap 濾網對比：原版 vs 只做 0% <= Gap < 4%（其餘條件與成本完全相同）")
-    print("=" * 96)
-    print(f"{'版本':<20}| {'交易筆數':>6} | {'觸發天數':>6} | {'總損益':>11} | "
-          f"{'勝率':>7} | {'調整後Sharpe':>11} | {'最大回撤':>11}")
-    print("-" * 96)
-    for label, s in rows:
-        wr = f"{s['win_rate']:.2%}" if s["n_trades"] else "-"
-        print(f"{label:<20}| {s['n_trades']:>6} | {s['n_days']:>6} | "
-              f"{s['total_pnl']:>11,.0f} | {wr:>7} | {s['adj_sharpe']:>11.4f} | "
-              f"{s['max_drawdown']:>11,.0f}")
+def _fmt_best(label: str, s: dict) -> str:
+    """把最佳組合格式化為單行。"""
+    calmar = "NaN" if s["calmar"] != s["calmar"] else f"{s['calmar']:.2f}"
+    return (f"{label} | 筆數 {s['n_trades']} | 總損益 {s['total_pnl']:,.0f} | "
+            f"回撤 {s['max_drawdown']:,.0f} | Calmar {calmar} | "
+            f"勝率 {s['win_rate']:.2%} | Sharpe {s['adj_sharpe']:.3f} | "
+            f"均比 {s['avg_pnl']:,.0f}")
 
 
 def main() -> None:
-    """主流程：重建最終事件 → 算 Gap 分桶 → 各桶回測 → 摘要/熱力圖/高原區。"""
+    """主流程：建交易 → 分桶/連續範圍統計 → 高原偵測 → 圖 → 最佳。"""
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     load_dotenv()
     api = irb.get_loader()
 
     data = irb.load_stock_data_cache_only()
     print(f"個股 cache-only 載入：{len(data)} 檔")
+    total_days = len(mf.all_trading_days(data))
 
-    events = mf.get_final_events(api, data)
-    print(f"最終策略觸發事件：{len(events)} 筆")
+    events = mf.get_final_events(api, data)          # 最新濾網 + 指數訊號
+    trades = build_gap_trades(events, data)          # 不加 Gap 濾網
+    print(f"觸發事件 {len(events)} 筆、可計算 Gap 的交易 {len(trades)} 筆")
 
-    trades = assign_buckets(build_gap_trades(events, data))
-    print(f"可計算 Gap 的交易：{len(trades)} 筆")
+    # --- 7 個單一桶 ---
+    trades["bucket"] = pd.cut(trades["gap"], bins=BUCKET_BINS,
+                              labels=BUCKET_LABELS, right=False)
+    bucket_rows = []
+    for lab, rng in BUCKETS:
+        s = combo_stats(trades[trades["bucket"] == lab], total_days)
+        bucket_rows.append((lab, rng, s))
+    print_stats_table(
+        "隔日開盤 Gap 單一桶（三指數AND、漲幅5-9.5%、市值≤200億、周轉≥1%）",
+        [(f"{lab}({rng})", s) for lab, rng, s in bucket_rows])
 
-    trading_days = mf.all_trading_days(data)
-    total_days = len(trading_days)
-    print(f"全市場交易日數（調整後 Sharpe 分母）：{total_days}")
+    # --- 6 個連續合併範圍 ---
+    range_rows = []
+    for lo, hi, lab in CONTINUOUS_RANGES:
+        mask = trades["gap"] >= lo
+        if hi is not None:
+            mask &= trades["gap"] < hi
+        range_rows.append((lab, combo_stats(trades[mask], total_days)))
+    print_stats_table("連續合併範圍", range_rows)
 
-    # 各桶回測
-    rows, sharpes, valid = [], [], []
-    for label, rng in BUCKETS:
-        sub = trades[trades["bucket"] == label]
-        s = bucket_stats(sub, total_days)
-        rows.append((label, rng, s))
-        sharpes.append(s["adj_sharpe"])
-        valid.append(s["n_trades"] >= MIN_SAMPLE)
+    # --- 高原偵測（單一桶 Calmar）+ 圖 ---
+    calmars = [s["calmar"] for _, _, s in bucket_rows]
+    valid = [s["n_trades"] >= MIN_SAMPLE for _, _, s in bucket_rows]
+    plateau = detect_plateau(calmars, valid)
+    plot_gap_calmar(bucket_rows, plateau,
+                    os.path.join(OUTPUT_DIR, "gap_range_v2.png"))
 
-    print_summary(rows)
-
-    # 樣本不足警告
-    weak = [f"{lab}（{s['n_trades']} 筆）"
-            for lab, _, s in rows if 0 < s["n_trades"] < MIN_SAMPLE]
-    if weak:
-        print(f"\n[警告] 下列區間事件數 < {MIN_SAMPLE}，Sharpe 不穩定僅供參考："
-              f"{'、'.join(weak)}")
-    empty = [lab for lab, _, s in rows if s["n_trades"] == 0]
-    if empty:
-        print(f"[警告] 下列區間無任何事件：{'、'.join(empty)}")
-
-    # 高原區偵測 + 熱力圖
-    plateau = detect_plateau(sharpes, valid)
-    plot_gap_heatmap(rows, plateau, os.path.join(OUTPUT_DIR, "gap_heatmap.png"))
-
+    # --- 高原結論 + 最佳 ---
     print("\n" + "=" * 60)
-    print("高原區偵測（Sharpe 調整後）")
+    print("高原區與最佳組合（Calmar；最佳僅計樣本足夠 >=30 筆）")
     print("=" * 60)
     if plateau is not None:
-        print(f"高原區：{plateau['start']}~{plateau['end']}，"
-              f"平均Sharpe {plateau['avg_sharpe']:.4f}")
-        print(f"（判定門檻：Sharpe >= 峰值 {plateau['peak']:.4f} × "
-              f"{PLATEAU_FRAC:.0%} = {plateau['thr']:.4f}，"
-              f"至少連續 {PLATEAU_MIN_RUN} 個相鄰區間；樣本不足區間不列入）")
+        print(f"連續高原：{plateau['start']}~{plateau['end']}，"
+              f"平均 Calmar {plateau['avg_calmar']:.2f}")
     else:
-        # 找樣本足夠區間中的最高單點供參考
-        cand = [(s["adj_sharpe"], lab)
-                for lab, _, s in rows if s["n_trades"] >= MIN_SAMPLE]
-        best = max(cand) if cand else None
-        tip = f"（最高單點：{best[1]}，Sharpe {best[0]:.4f}）" if best else ""
-        print(f"無穩定高原，建議以最高單點為參考 {tip}")
+        print("無連續高原（相鄰桶 Calmar 未同時維持高檔）")
 
-    # ===== Gap 濾網版本：只做 0% <= Gap < 4%（C+D 桶）=====
-    orig_stats = version_stats(trades, total_days)
-    gap_mask = (trades["gap"] >= GAP_FILTER_LO) & (trades["gap"] < GAP_FILTER_HI)
-    gap_trades = trades[gap_mask].copy()
-    gap_stats = version_stats(gap_trades, total_days)
-
-    print_version_comparison([
-        ("原版（無Gap濾網）", orig_stats),
-        ("Gap 0%~4% 版本", gap_stats),
-    ])
-
-    print("\n【Gap 0%~4% 版本】逐年拆解")
-    mf.print_yearly(gap_trades, trading_days)
+    ok_buckets = [(f"{lab}({rng})", s) for lab, rng, s in bucket_rows
+                  if s["n_trades"] >= MIN_SAMPLE and s["calmar"] == s["calmar"]]
+    ok_ranges = [(lab, s) for lab, s in range_rows
+                 if s["n_trades"] >= MIN_SAMPLE and s["calmar"] == s["calmar"]]
+    if ok_buckets:
+        best_b = max(ok_buckets, key=lambda r: r[1]["calmar"])
+        print(f"\n單一桶最佳：{_fmt_best(*best_b)}")
+    if ok_ranges:
+        best_r = max(ok_ranges, key=lambda r: r[1]["calmar"])
+        print(f"連續範圍最佳：{_fmt_best(*best_r)}")
 
 
 if __name__ == "__main__":

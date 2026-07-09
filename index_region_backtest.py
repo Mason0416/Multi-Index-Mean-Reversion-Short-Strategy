@@ -1506,37 +1506,30 @@ def gap_range_grid(events: pd.DataFrame, data: dict,
                    out_path)
 
 
-# ===================== 開盤量調整倉位 grid（base × N × cap）=====================
-POSITION_BASE_GRID = [50_000, 100_000, 200_000]      # 固定基準金額
-POSITION_AVGDAYS_GRID = [5, 10, 20]                  # 參考均量天數 N
-POSITION_CAPFRAC_GRID = [0.005, 0.01, 0.02]          # 開盤量上限係數
-
-
+# ===================== 開盤量流動性上限倉位（最終下單邏輯 v5）=====================
 def _build_trades_position(events: pd.DataFrame, data: dict,
-                           base_amount: float, avg_days: int, cap_frac: float,
+                           base_amount: float, vol_frac: float,
                            stop_loss_pct=STOP_LOSS_PCT,
                            gap_lo: float = -0.03, gap_hi: float = 0.04
                            ) -> pd.DataFrame:
-    """以「開盤量調整倉位」對事件集回測（固定 Gap 濾網 + 前日收盤停損）。
+    """以「基準金額 + 開盤成交額流動性上限」對事件集回測（Gap 濾網 + 前日收盤停損）。
 
     倉位：
-      實際下單金額 = base_amount × min(1, 當日量 / 前N日均量)，
-                     並不超過 當日量 × 開盤價 × cap_frac；
-      實際股數 = 無條件捨去(下單金額 / 進場價)，最小 1 股。
-    「當日量」以個股日線 volume 近似；「前N日均量」= 進出場日前 N 日 volume 均值。
+      實際下單金額 = min(base_amount, 當日開盤成交額 × vol_frac)，
+                     其中開盤成交額 = 當日 volume × open（開盤量 × 開盤價）；
+      實際股數 = 無條件捨去(下單金額 / 進場價)；股數 < 1 則略過該筆。
 
     Args:
         events: 事件 (date, stock_id)。
         data: 個股 OHLCV 字典。
-        base_amount: 固定基準金額。
-        avg_days: 參考均量天數 N。
-        cap_frac: 開盤量上限係數。
+        base_amount: 基準金額。
+        vol_frac: 開盤成交額可塞比例（流動性上限）。
         stop_loss_pct: 停損百分比（前日收盤基準）。
         gap_lo / gap_hi: Gap 濾網下/上限。
 
     Returns:
         DataFrame（event_date, date, stock_id, pnl）；
-        無法計價/量能不足/均量缺失者略過。
+        無法計價/股數 < 1 者略過。
     """
     records = []
     for _, row in events.iterrows():
@@ -1562,18 +1555,11 @@ def _build_trades_position(events: pd.DataFrame, data: dict,
         if not (gap_lo <= gap < gap_hi):
             continue
 
-        vol_today = _bar_volume(bar)
-        prior = df["volume"].iloc[max(0, pos - avg_days):pos]
-        avg_vol = float(prior.mean()) if len(prior) else float("nan")
-        if avg_vol != avg_vol or avg_vol <= 0:
-            continue
-
         entry = open_ * (1 - SLIPPAGE_PCT)
-        amount = min(base_amount * min(1.0, vol_today / avg_vol),
-                     vol_today * open_ * cap_frac)
-        if amount < MIN_ORDER_AMOUNT:
+        amount = min(base_amount, _bar_volume(bar) * open_ * vol_frac)
+        shares = int(amount / entry)  # 無條件捨去
+        if shares < 1:
             continue
-        shares = max(1, int(amount / entry))
 
         stop_price = prev_close * (1 + stop_loss_pct)
         exit_price = (stop_price if high >= stop_price
@@ -1585,98 +1571,6 @@ def _build_trades_position(events: pd.DataFrame, data: dict,
                         "stock_id": stock_id, "pnl": float(gross - cost)})
     return pd.DataFrame(records,
                         columns=["event_date", "date", "stock_id", "pnl"])
-
-
-def _plot_position_heatmap(rows: list, out_path: str) -> None:
-    """畫倉位 grid 熱力圖：每個上限係數一子圖，X=基準金額、Y=均量天數、色=Sharpe。
-
-    Args:
-        rows: list of dict（含 base, N, cap, adj）。
-        out_path: 圖檔輸出路徑。
-    """
-    lookup = {(r["base"], r["N"], r["cap"]): r["adj"] for r in rows}
-    all_adj = [r["adj"] for r in rows]
-    vmin, vmax = min(all_adj), max(all_adj)
-    mid = (vmin + vmax) / 2
-
-    n = len(POSITION_CAPFRAC_GRID)
-    fig, axes = plt.subplots(1, n, figsize=(5 * n, 5), constrained_layout=True)
-    im = None
-    for k, cap in enumerate(POSITION_CAPFRAC_GRID):
-        ax = axes[k]
-        mat = np.array([[lookup[(b, nn, cap)] for b in POSITION_BASE_GRID]
-                        for nn in POSITION_AVGDAYS_GRID])
-        im = ax.imshow(mat, cmap="viridis", vmin=vmin, vmax=vmax, aspect="auto")
-        ax.set_xticks(range(len(POSITION_BASE_GRID)))
-        ax.set_xticklabels([f"{b // 1000}k" for b in POSITION_BASE_GRID])
-        ax.set_yticks(range(len(POSITION_AVGDAYS_GRID)))
-        ax.set_yticklabels([f"{nn}日" for nn in POSITION_AVGDAYS_GRID])
-        ax.set_xlabel("基準金額")
-        if k == 0:
-            ax.set_ylabel("均量天數 N")
-        ax.set_title(f"上限係數 {cap:.1%}")
-        for i in range(len(POSITION_AVGDAYS_GRID)):
-            for j in range(len(POSITION_BASE_GRID)):
-                ax.text(j, i, f"{mat[i, j]:.3f}", ha="center", va="center",
-                        color="white" if mat[i, j] < mid else "black",
-                        fontsize=9)
-    fig.colorbar(im, ax=axes, label="調整後Sharpe", shrink=0.8)
-    fig.suptitle("開盤量調整倉位 grid：調整後Sharpe（每上限係數一子圖）")
-    fig.savefig(out_path, dpi=120)
-    plt.close(fig)
-    print(f"[plot] 已存 {out_path}")
-
-
-def position_sizing_grid(events: pd.DataFrame, data: dict,
-                         trading_days: pd.DatetimeIndex, out_path: str) -> None:
-    """開盤量調整倉位 grid：base × N × cap 共 27 組，依調整後 Sharpe 排序輸出。
-
-    Args:
-        events: 最終策略觸發事件 (date, stock_id)。
-        data: 個股 OHLCV 字典。
-        trading_days: 全市場交易日曆（調整後 Sharpe 分母）。
-        out_path: 熱力圖輸出路徑。
-    """
-    total_days = len(trading_days)
-    rows = []
-    for base in POSITION_BASE_GRID:
-        for nn in POSITION_AVGDAYS_GRID:
-            for cap in POSITION_CAPFRAC_GRID:
-                trades = _build_trades_position(events, data, base, nn, cap)
-                sub = trades.sort_values("date")
-                s = compute_stats(sub)
-                daily = (sub.groupby("event_date")["pnl"].sum()
-                         if not sub.empty else pd.Series(dtype=float))
-                rows.append({
-                    "base": base, "N": nn, "cap": cap,
-                    "n_trades": s["n_trades"], "total_pnl": s["total_pnl"],
-                    "win_rate": s["win_rate"],
-                    "adj": adjusted_sharpe(daily, total_days),
-                    "max_drawdown": s["max_drawdown"],
-                })
-
-    rows.sort(key=lambda r: r["adj"], reverse=True)
-
-    print("\n" + "=" * 96)
-    print("開盤量調整倉位 grid（Gap -3%~4%、停損9%前日收盤基準、滑價0.15%；"
-          "依調整後Sharpe 排序）")
-    print("=" * 96)
-    print(f"{'基準金額':>8} | {'均量N':>5} | {'上限係數':>6} | {'交易筆數':>6} | "
-          f"{'總損益':>11} | {'勝率':>7} | {'調整後Sharpe':>11} | {'最大回撤':>11}")
-    print("-" * 96)
-    for r in rows:
-        wr = f"{r['win_rate']:.2%}" if r["n_trades"] else "-"
-        print(f"{r['base']:>8,} | {r['N']:>5} | {r['cap']:>6.1%} | "
-              f"{r['n_trades']:>6} | {r['total_pnl']:>11,.0f} | {wr:>7} | "
-              f"{r['adj']:>11.4f} | {r['max_drawdown']:>11,.0f}")
-
-    print("\n前 5 名參數組合（依調整後Sharpe）：")
-    for i, r in enumerate(rows[:5], start=1):
-        print(f"  {i}. 基準 {r['base']:,} × 均量{r['N']}日 × 上限{r['cap']:.1%}"
-              f" → Sharpe {r['adj']:.4f}、總損益 {r['total_pnl']:,.0f}、"
-              f"回撤 {r['max_drawdown']:,.0f}（{r['n_trades']} 筆）")
-
-    _plot_position_heatmap(rows, out_path)
 
 
 def main() -> None:
