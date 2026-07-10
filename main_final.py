@@ -251,7 +251,7 @@ def plot_equity(trades: pd.DataFrame, out_path: str) -> None:
     plt.figure(figsize=(12, 6))
     plt.plot(equity.index, equity.values, color="tab:blue")
     plt.axhline(0, color="gray", linestyle="--", linewidth=1)
-    plt.title("最終策略 資金曲線（三指數AND 開低走高 × 強勢股隔日放空）")
+    plt.title("最終策略 資金曲線（TX AND TPEx 開低走高 × 強勢股隔日放空）")
     plt.xlabel("date")
     plt.ylabel("累積損益（元）")
     plt.grid(True, alpha=0.3)
