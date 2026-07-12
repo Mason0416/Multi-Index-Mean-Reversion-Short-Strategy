@@ -328,6 +328,135 @@ def get_tx_data(start_date: str, end_date: str) -> pd.DataFrame:
     return out
 
 
+TX_RAW_CACHE = os.path.join("data", "tx_futures_raw.csv")
+
+
+def get_tx_futures_raw(start_date: str, end_date: str) -> pd.DataFrame:
+    """TX 全合約日盤原始資料（帶本地快取），排除價差組合與零量。
+
+    與 get_tx_data 不同：**保留所有月份合約**（不只近月），供轉倉價差計算使用。
+    快取於 data/tx_futures_raw.csv，之後重跑即 cache-only。
+
+    Args:
+        start_date: 起始日期 "YYYY-MM-DD"。
+        end_date: 結束日期 "YYYY-MM-DD"。
+
+    Returns:
+        DataFrame，欄位 date(datetime)/contract_date(str)/open/max/min/close/volume。
+    """
+    if os.path.exists(TX_RAW_CACHE):
+        raw = pd.read_csv(TX_RAW_CACHE, dtype={"contract_date": str})
+        print(f"[tx_raw] cache 命中：{TX_RAW_CACHE}（{len(raw)} 筆）")
+    else:
+        loader = _get_loader()
+        raw = loader.taiwan_futures_daily(
+            futures_id="TX", start_date=start_date, end_date=end_date)
+        if raw is None or raw.empty:
+            raise ValueError("FinMind 回傳空的 TX 期貨資料。")
+        raw = raw[["date", "contract_date", "trading_session",
+                   "open", "max", "min", "close", "volume"]].copy()
+        raw["contract_date"] = raw["contract_date"].astype(str)
+        os.makedirs("data", exist_ok=True)
+        raw.to_csv(TX_RAW_CACHE, index=False)
+        print(f"[tx_raw] 已抓取並快取：{TX_RAW_CACHE}（{len(raw)} 筆）")
+
+    raw = raw[raw["trading_session"] == "position"]
+    raw = raw[~raw["contract_date"].str.contains("/")]
+    raw = raw[raw["volume"] > 0].copy()
+    raw["date"] = pd.to_datetime(raw["date"])
+    return raw
+
+
+def get_tx_data_roll_adjusted(start_date: str, end_date: str,
+                              verbose: bool = True,
+                              use_fallback: bool = True) -> pd.DataFrame:
+    """近月 TX 序列，並以「即時轉倉價差修正」校正轉倉日的 open（實單相容）。
+
+    取代 Panama back-adjust（事後整段回補、需完整未來序列）。本函數**只用當日
+    可得資訊**逐日修正，回測邏輯與未來實單下單邏輯一致：
+
+      轉倉日 = 當日近月合約 contract_date 與前一交易日不同之日。
+      於轉倉日 t，取「舊合約」（t-1 的近月）與「新合約」（t 的近月）在
+      **最近一個同時有報價的重疊日** basis（從 t 往前找，通常 basis=t 或 t-1）：
+          價差 = 新合約收盤(basis) - 舊合約收盤(basis)   # basis ≤ t，收盤後即可得
+          調整後 open(t) = 原始 open(t) - 價差            # 換算回舊合約基準，可與 t-1 close 比較
+      close 不調整（收盤後的判斷本就用新合約真實價）。
+      fallback：TX 近月量能常在結算日「後一日」才跳轉，屆時舊合約已下市，t 當天
+      取不到重疊 → 改用最近的重疊日（一般為結算日 t-1）的價差；basis 仍 ≤ t、
+      只用當天以前已存在資料，不依賴未來資訊。唯有往前完全找不到重疊日（極端
+      情況）才保留原始 open 並警告。
+
+    Args:
+        start_date: 起始日期 "YYYY-MM-DD"。
+        end_date: 結束日期 "YYYY-MM-DD"。
+        verbose: 是否印出轉倉修正明細與警告。
+        use_fallback: True（預設）→ t 當天無重疊時往前找最近重疊日；
+            False → 僅用 t 當天重疊，取不到即保留原始 open（舊行為，供對比）。
+
+    Returns:
+        標準 OHLCV DataFrame（index=date，open 已即時修正），欄位同 get_tx_data。
+    """
+    raw = get_tx_futures_raw(start_date, end_date)
+
+    idx = raw.groupby("date")["volume"].idxmax()
+    near = raw.loc[idx].rename(columns={"max": "high", "min": "low"})
+    near = near.set_index("date").sort_index()
+    for c in ("open", "high", "low", "close", "volume"):
+        near[c] = near[c].astype(float)
+    contracts = raw.loc[idx].set_index("date").sort_index()["contract_date"]
+
+    close_map = {(d, c): v for (d, c), v in
+                 raw.set_index(["date", "contract_date"])["close"]
+                 .astype(float).items()}
+    adj_open = near["open"].copy()
+    dates = list(near.index)
+
+    n_roll = n_same = n_fallback = n_none = 0
+    for i in range(1, len(dates)):
+        d, d_prev = dates[i], dates[i - 1]
+        old_c = str(contracts.loc[d_prev])
+        new_c = str(contracts.loc[d])
+        if new_c == old_c:
+            continue                                  # 非轉倉日
+        n_roll += 1
+        # 從 t 往前找最近一個舊、新合約同時有報價的重疊日（basis ≤ t，不用未來）
+        basis = None
+        for j in range(i, -1, -1):
+            dj = dates[j]
+            if (dj, old_c) in close_map and (dj, new_c) in close_map:
+                basis = dj
+                break
+            if not use_fallback:
+                break                                 # 僅看當天，不往前找
+        if basis is None:
+            n_none += 1
+            if verbose:
+                print(f"[roll-adjust][警告] {d.date()} 轉倉 {old_c}→{new_c}："
+                      f"往前找不到任何重疊日，保留原始 open。")
+            continue
+        spread = close_map[(basis, new_c)] - close_map[(basis, old_c)]
+        adj_open.loc[d] = float(near.loc[d, "open"]) - spread
+        if basis == d:
+            n_same += 1
+            tag = "當天重疊"
+        else:
+            n_fallback += 1
+            tag = f"最近重疊日 {basis.date()}"
+        if verbose:
+            print(f"[roll-adjust] {d.date()} 轉倉 {old_c}→{new_c}：價差="
+                  f"{spread:+.1f}（{tag}），open {near.loc[d, 'open']:.1f} → "
+                  f"{adj_open.loc[d]:.1f}")
+
+    if verbose:
+        print(f"[roll-adjust] 轉倉日 {n_roll} 個：當天重疊 {n_same} 個、"
+              f"最近重疊日 fallback {n_fallback} 個、無任何重疊 {n_none} 個。")
+
+    out = near[["open", "high", "low", "close", "volume"]].copy()
+    out["open"] = adj_open
+    out.index.name = "date"
+    return out
+
+
 def get_price_limit_data(start_date: str, end_date: str) -> pd.DataFrame:
     """抓取全市場每日漲跌停價（TaiwanStockPriceLimit），分批合併。
 

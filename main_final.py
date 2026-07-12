@@ -1,7 +1,7 @@
-"""最終策略完整回測（v7：TX AND TPEx、Gap -3%~不限、連續函數市值分級倉位）。
+"""最終策略完整回測（v7：TX AND TPEx、Gap -3%~不限、等權固定金額倉位）。
 
 策略：TX AND TPEx「開低走高」當日 → 隔日放空當日強勢股
-  - TX 用日線 open 判斷 region；
+  - TX 用日線 open 判斷 region（近月序列採「即時轉倉價差修正」，移除轉倉跳空誤判）；
     TPEx 改用開盤後 09:07:00 的 5 秒盤中價判斷 region（見 3.11 開盤時間優化）。
   - v6 移除 TAIEX（index_ablation.py：TAIEX 與 TX 高度相關、加入反而稀釋樣本）。
   - 強勢股：當日漲幅 5%~9.5%
@@ -9,11 +9,10 @@
   - 開盤 Gap 濾網：-3% ~ 不限（下限 -3%、無上限）
   - 進場：隔日開盤放空；出場：隔日收盤回補
   - 停損 9%（前日收盤 × 1.09 為基準）、單邊滑價 0.15%、手續費六折+當沖稅二折
-  - 倉位（v7：連續函數市值分級，見 CHANGELOG v7 與 README §3.18）：
-      倍數 = min(2.0, max(0.3, 市值(億)/100))
-      下單金額 = min(100萬 × 1.536 × 倍數, 當日量 × 開盤價 × 10%)
+  - 倉位（v6 等權固定金額 + 開盤成交額流動性上限；市值連續函數倉位經 review
+    後移除，探索記錄見 README §3.18）：
+      下單金額 = min(100萬, 當日量 × 開盤價 × 10%)
       股數 = 無條件捨去(金額 / 進場價)，< 1 股略過
-      （下單金額與市值成正比、封頂2倍、下限0.3倍；1.536 為報酬中性校準常數）
 
 cache-only 執行：個股日線與 TPEx 5 秒資料皆讀本地快取，不重抓 API。
 
@@ -36,6 +35,7 @@ from data_loader import (
     calc_turnover,
     get_day_trading_suspension,
     get_tx_data,
+    get_tx_data_roll_adjusted,
     load_market_value_multiple,
 )
 from market_scanner import filter_day_trading_eligible
@@ -62,13 +62,10 @@ TURNOVER_THRESHOLD = 0.01                    # 周轉率下限 1%
 GAP_LO = -0.03
 GAP_HI = float("inf")
 
-# 倉位（v7：連續函數市值分級 + 開盤成交額流動性上限）
+# 倉位（v6 等權：固定金額 + 開盤成交額流動性上限。市值連續函數倉位經 review 後
+# 移除——校準常數依歷史反推、非市場機制推導；探索記錄見 README §3.18）
 POSITION_BASE = 1_000_000        # 基準金額（元/筆）
 POSITION_VOL_FRAC = 0.10         # 開盤成交額可塞比例（流動性上限）
-MCAP_REF = 100e8                 # 下單倍數 = 市值 / 100億
-MCAP_MULT_LO = 0.3               # 倍數下限（避免極小市值股部位過小）
-MCAP_MULT_HI = 2.0               # 倍數上限（避免超大市值股部位過大；=市值上限自然邊界）
-MCAP_K = 1.536                   # 報酬中性校準常數（使平均下單金額 ≈ v6 的 98萬）
 
 
 def get_index_frames(api) -> dict:
@@ -83,7 +80,10 @@ def get_index_frames(api) -> dict:
     Returns:
         dict[name -> OHLCV DataFrame]。
     """
-    frames = {"TX": get_tx_data(irb.START_DATE, irb.END_DATE)}
+    # TX 用「即時轉倉價差修正」近月序列（實單相容；移除轉倉跳空對開高/開低的誤判，
+    # 見 CHANGELOG「轉倉價差修正」與 data_loader.get_tx_data_roll_adjusted）。
+    frames = {"TX": get_tx_data_roll_adjusted(
+        irb.START_DATE, irb.END_DATE, verbose=False)}
     for name in ("TAIEX", "TPEx"):
         frames[name] = irb.get_index_ohlcv(api, name, irb.START_DATE, irb.END_DATE)
     return frames
@@ -154,11 +154,10 @@ def get_final_events(api, data: dict,
 
 
 def build_final_trades(events: pd.DataFrame, data: dict) -> pd.DataFrame:
-    """v7 交易建構：連續函數市值分級倉位 + Gap 濾網 + 前日收盤停損。
+    """交易建構：v6 等權固定金額倉位 + Gap 濾網 + 前日收盤停損。
 
-    倉位：倍數 = clip(市值/100億, 0.3, 2.0)；
-    下單金額 = min(100萬 × 1.536 × 倍數, 當日量 × 開盤價 × 10%)；
-    股數 = 無條件捨去(金額 / 進場價)，< 1 股略過。其餘（進出場/停損/成本）同 v6。
+    倉位：下單金額 = min(100萬, 當日量 × 開盤價 × 10%)；
+    股數 = 無條件捨去(金額 / 進場價)，< 1 股略過。
 
     Args:
         events: get_final_events 輸出（含 date, stock_id, market_value）。
@@ -187,9 +186,7 @@ def build_final_trades(events: pd.DataFrame, data: dict) -> pd.DataFrame:
         if (open_ - prev_close) / prev_close < GAP_LO:      # Gap -3%~不限
             continue
 
-        mult = min(MCAP_MULT_HI,
-                   max(MCAP_MULT_LO, float(row["market_value"]) / MCAP_REF))
-        amount = min(POSITION_BASE * MCAP_K * mult,
+        amount = min(POSITION_BASE,
                      irb._bar_volume(bar) * open_ * POSITION_VOL_FRAC)  # noqa: SLF001
         entry = open_ * (1 - irb.SLIPPAGE_PCT)
         shares = int(amount / entry)
@@ -315,7 +312,7 @@ def print_final_summary(trades: pd.DataFrame,
     print("\n" + "=" * 56)
     print(f"最終策略摘要 v7（{' AND '.join(SIGNAL_COMBO)} 開低走高；"
           f"漲幅≥{STRONG_STOCK_MIN:.0%} × 市值≤{MARKET_VALUE_THRESHOLD / 1e8:.0f}億"
-          f" × 周轉≥{TURNOVER_THRESHOLD:.0%} × Gap {GAP_LO:.0%}~不限；連續市值倉位）")
+          f" × 周轉≥{TURNOVER_THRESHOLD:.0%} × Gap {GAP_LO:.0%}~不限；等權固定金額倉位）")
     print("=" * 56)
     print(f"交易筆數：{s['n_trades']}")
     print(f"觸發天數：{s['n_days']}")
@@ -329,7 +326,7 @@ def print_final_summary(trades: pd.DataFrame,
 
 
 def main() -> None:
-    """執行最終策略 v7（TX AND TPEx、Gap -3%~不限、連續市值倉位）並輸出摘要、逐年與圖。"""
+    """執行最終策略 v7（TX AND TPEx、Gap -3%~不限、等權固定金額倉位）並輸出摘要、逐年與圖。"""
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     load_dotenv()
     api = irb.get_loader()
@@ -341,7 +338,7 @@ def main() -> None:
     events = get_final_events(api, data)
     print(f"最終策略觸發事件：{len(events)} 筆")
 
-    # 連續函數市值分級倉位 + 前日收盤停損 + Gap -3%~不限。
+    # v6 等權固定金額倉位 + 前日收盤停損 + Gap -3%~不限。
     trades = build_final_trades(events, data)
     trades = trades.sort_values(["date", "stock_id"]).reset_index(drop=True)
 

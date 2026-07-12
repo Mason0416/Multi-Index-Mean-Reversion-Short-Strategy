@@ -32,6 +32,19 @@
 | `test_size_turnover.py` | 市值／周轉率資料（MarketValue、成交量）可用性與計算驗證 | 一次性資料可行性測試，結論已併入 `index_region_backtest.py` 濾網 |
 | `test_tpex_intraday.py` | 櫃買 5 秒盤中指數（`TaiwanStockEvery5SecondsIndex` / `TPExIndex`）存在性、欄位與歷史覆蓋探測 | 一次性資料可行性測試，結論已併入 `tpex_timing_analysis.py` |
 | `atr_position_sizing.py` / `atr_reverse_position_sizing.py` | ATR波動度倉位（正向/反向）：測試證明兩個方向皆劣於v6等權方案，已放棄 | 波動度非有用倉位訊號；v6 固定金額+流動性上限為最優，故不採用 |
+| `marketcap_position_sizing.py` | 市值三段式分級倉位（大/中/小市值不同係數，grid search） | 市值分級路線起點；雖回測 Calmar 高於等權，但整條路線經 review 後未採用（見下） |
+| `marketcap_neutral_sizing.py` | 報酬中性版市值分級（校準平均下單金額對齊 v6 後再比較） | 同上，市值分級路線的中間探索版本 |
+| `marketcap_coef_grid.py` | 市值三段式係數 grid search（B/C/D/E/F 版） | 同上，用於搜三段式最佳係數（C 版 Calmar 7.86） |
+| `marketcap_continuous_sizing.py` | 市值連續函數倉位（下單金額 ∝ 市值、封頂2/下限0.3、k=1.536 校準） | 市值路線最終形態（Calmar 8.91）；**校準常數依歷史反推、非市場機制推導**，經 review 後未採用 |
+| `marketcap_clip_sensitivity.py` | 連續函數封頂/下限 clip 參數 20 組穩健性掃描 | 佐證上者非 clip 過擬合；隨市值路線一併封存 |
+
+> **市值分級倉位（上列 5 支）放棄原因：** 連續函數版雖在回測中 Calmar 最高（8.91
+> vs v6 等權 6.93），但其報酬中性校準常數（k=1.536）係由「v6 歷史平均下單金額」
+> 反推而得，屬對歷史資料的擬合、非由市場機制推導，**經學長 review 後認為公式邏輯性
+> 不足**，整條市值分級路線予以放棄，倉位退回 v6 等權（固定金額 + 流動性上限）。
+> 探索過程仍記錄於 `CHANGELOG.md`（v6→v7 節）與 `README.md` §3.18 供參考。
+> 註：這 5 支腳本原依賴根目錄的 `main_final.py` / `full_grid_search.py` 等模組，
+> 封存後若要重跑需置回根目錄或調整 import 路徑。
 
 > 上述 `test_*.py` 皆為**資料可行性測試腳本**：確認 FinMind 資料集存在性、
 > 欄位格式、覆蓋範圍後即完成階段性任務，不再需要重複執行，故封存於此。
