@@ -1,194 +1,159 @@
-# 台股強勢股隔日放空策略 — 完整研究過程（RESEARCH LOG）
+# Next-day short of strong Taiwan stocks — full research process (RESEARCH LOG)
 
-本文件記錄完整研究過程，包含所有 grid search、消融分析、已放棄的方向與失敗案例。
-若只想了解最終策略邏輯，請見 [README.md](README.md)。
+This document records the full research process, including every grid search, ablation, abandoned direction and failed case. For the final strategy logic only, see [README.md](README.md).
 
-本文件中 §3.1~§3.17 的研究過程基於**轉倉修正前的 v6 baseline（Calmar 6.93）**完成；
-§3.19 記錄了轉倉價差修正的驗證過程，該修正已於最終版 `main_final.py` 中採用
-（**最終 Calmar 6.70**），詳見 [README.md](README.md)。
+The research in §3.1–§3.17 was done on the **v6 baseline before the roll correction (Calmar 6.93)**; §3.19 records how the roll-spread correction was validated, and that correction is used in the final `main_final.py` (**final Calmar 6.70**), see [README.md](README.md).
 
-> 章節編號沿用原 README 研究流程，未更動。這些消融/grid 分析比較的是「相對優劣」
-> （哪個濾網更好、哪個指數組合更優），其結論不受轉倉修正影響，故未在 v6 baseline
-> 上重跑；轉倉修正僅影響最終絕對績效（見 §3.19 與 README 績效表）。
+> Section numbers follow the original README research flow and were not changed. These ablations and grid searches compare *relative* merit (which filter is better, which index combination is better), so their conclusions do not depend on the roll correction and they were not re-run on the v6 baseline; the roll correction only affects final absolute performance (see §3.19 and the README results table).
 
 ---
 
-## 研究流程
+## Research flow
 
-### Part 1：大盤指數行為分析
+### Part 1: behavior of the market indices
 
-#### 1.1 三指數跳空特性比較
-比較台指期、加權指數、櫃買指數的日內跳空幅度分布。
-發現台指期跳空最劇烈（std 0.61%），加權指數中等（std 0.33%），
-櫃買指數幾乎不跳空（std 0.11%）——這影響了後續region分類門檻的選擇。
+#### 1.1 Gap characteristics of the three indices
+Compared the distribution of intraday gaps for TX futures, the TAIEX index and the TPEx index. TX futures gap the most (std 0.61%), TAIEX is in between (std 0.33%), and TPEx barely gaps (std 0.11%) — this shaped the choice of region thresholds later on.
 
-#### 1.2 Region定義
-採用「開高/開低 × 走高/走低」四象限分類：
-- 開高走高、開高走低、開低走高、開低走低
-三個指數各自獨立計算region。
+#### 1.2 Region definition
+A four-quadrant "open higher / open lower × close higher / close lower" classification:
+- Open higher, close higher; open higher, close lower; open lower, close higher; open lower, close lower
 
-#### 1.3 三指數Region初步回測（放空台指期一口）
-測試三個指數（TX、TAIEX、TPEx）各自的四個region，
-隔日放空台指期一口的績效。
+Each of the three indices is classified independently.
 
-### 回測規格
-| 項目 | 設定 |
+#### 1.3 First region backtest of the three indices (shorting one TX futures contract)
+For each of the three indices (TX, TAIEX, TPEx) and each of its four regions, tested the performance of shorting one TX futures contract the next day.
+
+### Backtest specification
+| Item | Setting |
 |---|---|
-| 訊號來源 | TX、TAIEX、TPEx 三指數 region |
-| 交易標的 | 台指期近月合約 |
-| 契約規格 | 小台（MTX），每點 50 元 |
-| 口數 | 1口 |
-| 手續費 | 每口 100 元（來回 200 元） |
-| 期交稅 | 每口 50 元 |
-| 滑價 | 1點（= 50 元/口） |
-| 保證金需求 | 約 20,750 元/口（浮動） |
+| Signal source | Regions of the TX, TAIEX and TPEx indices |
+| Instrument | TX near-month futures |
+| Contract | Mini-TAIEX (MTX), NT$50 per point |
+| Contracts | 1 |
+| Commission | NT$100 per contract (NT$200 round trip) |
+| Futures transaction tax | NT$50 per contract |
+| Slippage | 1 point (= NT$50 per contract) |
+| Margin | about NT$20,750 per contract (varies) |
 
-### 大台 vs 小台換算
-| 項目 | 大台（TX） | 小台（MTX） |
+### TX vs MTX conversion
+| Item | TX (big) | MTX (mini) |
 |---|---|---|
-| 每點金額 | 200 元 | 50 元 |
-| 期交稅 | 200 元/口 | 50 元/口 |
-| 保證金 | 約 83,000 元 | 約 20,750 元 |
-| 損益倍數 | 4倍於小台 | 基準 |
+| Value per point | NT$200 | NT$50 |
+| Futures transaction tax | NT$200 per contract | NT$50 per contract |
+| Margin | about NT$83,000 | about NT$20,750 |
+| P&L multiple | 4× the mini | baseline |
 
-本研究以小台為基準單位，若換算大台損益將所有PnL乘以4。
+This study uses the mini contract as the unit; to convert to the big contract, multiply all P&L by 4.
 
+**Conclusion: "open lower, close lower" initially looked best for all three indices, but this only shorts TX futures themselves and does not involve individual stocks yet.**
 
-**結論：三個指數的「開低走低」初步看似最佳，
-但僅是放空台指期本身，尚未涉及個股。**
-
----
-
-### Part 2：早期探索（漲停股方向，已放棄）
-
-#### 2.1 收盤鎖漲停事件 × TX四象限
-以「收盤價=漲停價」定義事件（626筆，2015-2026）。
-**結論：事件高度集中在約15-20個大盤噴出日，樣本碎片化，無統計意義。**
-
-#### 2.2 盤中觸及漲停（high版）
-放寬定義為「當日最高價觸及漲停價」（1061筆）。
-**結論：事件仍集中於相近交易日，問題未解決。**
-
-#### 2.3 TX×S&P500交叉驗證
-測試「TX region × 全球同步/逆勢」交叉訊號。
-**結論：交叉後樣本進一步碎片化（部分組合僅4-11個交易日），
-高Sharpe為單日群聚假象，非真實edge。**
-
-> 上述探索促成了關鍵轉向：放棄「漲停」作為事件定義，
-> 改用「漲幅門檻」以大幅擴增樣本量。
+(The cumulative P&L charts for this early exploration were drawn by a script that was never committed to the repository, so they have been removed; the conclusion above is kept.)
 
 ---
 
-### Part 3：強勢股放空策略（最終採用方向）
+### Part 2: early exploration (limit-up stocks; abandoned)
 
-#### 3.1 強勢股門檻初步測試
-*（註：本節基於早期版本參數，漲幅門檻8%，作為研究過程記錄保留）*
+#### 2.1 Close-locked limit-up events × TX four quadrants
+Events defined as "close = limit-up price" (626 events, 2015–2026).
+**Conclusion: events are heavily concentrated on about 15–20 market surge days; the sample is fragmented and not statistically meaningful.**
 
-以TPEx「開低走高」這個region為例，測試強勢股漲幅門檻5%-9%，
-發現Sharpe在7-8%出現明顯峰值（其餘三個region則無此結構，
-多數呈現負值或無規律震盪）。此結果支持後續鎖定「開低走高」
-作為主要訊號方向的選擇。
+#### 2.2 Intraday limit-up touch (high version)
+Definition widened to "the day's high touches the limit-up price" (1,061 events).
+**Conclusion: events are still concentrated on nearby trading days; the problem is not solved.**
 
-![強勢股門檻 × region Sharpe掃描（TPEx）](output/tpex_strong_sharpe.png)
+#### 2.3 TX × S&P 500 cross-check
+Tested a "TX region × global same-direction / contrarian" cross signal.
+**Conclusion: crossing fragments the sample further (some combinations have only 4–11 trading days); the high Sharpe values are artifacts of single-day clustering, not a real edge.**
 
-#### 3.2 三指數訊號組合測試（AND/OR）
-*（註：本節基於早期版本參數，漲幅門檻8%，作為研究過程記錄保留）*
+> This exploration led to the key pivot: drop "limit-up" as the event definition and use a "gain threshold" instead, which greatly enlarges the sample.
 
-比較單一指數 vs 多指數疊加（AND）的效果。
+---
 
-![三指數訊號組合績效比較](output/signal_combo.png)
+### Part 3: shorting strong stocks (the direction finally adopted)
 
-**結論：三指數同步開低走高（AND）顯著優於單一指數，
-Sharpe由單指數最佳0.67提升至0.91（未計入交易成本前）。
-TAIEX單獨表現弱（Sharpe 0.09），但作為AND條件之一仍有貢獻——
-顯示其作用是「確認」而非「獨立訊號」。**
+#### 3.1 First test of the strong-stock threshold
+*(Note: this section uses early parameters with an 8% gain threshold and is kept as a record of the research process)*
 
-#### 3.3 加入真實交易成本
-加入停損8%、滑價0.15%後重新檢視。
-**結論：Sharpe由0.91降至0.47，交易摩擦吃掉約一半績效，
-顯示先前無摩擦版本的高Sharpe有相當部分是理論值。**
+Taking the TPEx "open lower, close higher" region as an example, tested strong-stock gain thresholds of 5%–9% and found a clear Sharpe peak at 7–8% (the other three regions show no such structure; most are negative or fluctuate without a pattern). This supported locking in "open lower, close higher" as the main signal direction.
 
-#### 3.4 市值濾網（Grid Search）
-測試市值上限 5億/10億/20億/30億/50億/100億/200億/不限。
+![Strong-stock threshold × region Sharpe scan (TPEx)](output/tpex_strong_sharpe.png)
 
-![市值Grid Search結果](output/size_grid.png)
+#### 3.2 Three-index signal combinations (AND/OR)
+*(Note: this section uses early parameters with an 8% gain threshold and is kept as a record of the research process)*
 
-**結論：市值≤100億時Sharpe由0.47跳升至2.82，最大回撤同步縮小一個量級。
-大型股的8%漲幅多為真實動能延續（放空易被軋），
-小型股的8%漲幅較多屬情緒性追高（隔日易回落）。**
+Compared single indices with stacked indices (AND).
 
-※ 此為早期（漲幅8%版本）之探索過程，v6最新的市值×周轉率完整交叉分析請見 §3.16。
+![Performance of three-index signal combinations](output/signal_combo.png)
 
-#### 3.5 周轉率濾網（Grid Search）
-測試周轉率下限 0.5%/1%/1.5%/2%/3%/5%/不限。
+**Conclusion: all three indices opening lower and closing higher together (AND) is clearly better than any single index; Sharpe rises from 0.67 for the best single index to 0.91 (before trading costs). TAIEX alone is weak (Sharpe 0.09) but still contributes as one of the AND conditions — its role is "confirmation" rather than an "independent signal".**
 
-![周轉率Grid Search結果](output/turnover_grid.png)
+#### 3.3 Adding real trading costs
+Re-examined with an 8% stop and 0.15% slippage.
+**Conclusion: Sharpe falls from 0.91 to 0.47; trading frictions eat about half of the performance, so much of the earlier frictionless Sharpe was theoretical.**
 
-**結論：周轉率越高，放空績效越好；低周轉強勢股為策略中的淨輸家來源。**
+#### 3.4 Market-cap filter (grid search)
+Tested market-cap caps of NT$0.5B / 1B / 2B / 3B / 5B / 10B / 20B / no limit.
 
-※ 此為早期（漲幅8%版本）之探索過程，v6最新的市值×周轉率完整交叉分析請見 §3.16。
+![Market-cap grid search](output/size_grid.png)
 
-#### 3.6 市值+周轉率疊加
-將兩濾網疊加（市值≤100億 且 周轉率≥0.5%）。
-**結論：Sharpe達3.16，最大回撤縮至-26,140，
-逐年拆解顯示10/12年為正，不依賴單一年份撐場
-（2021、2023、2024、2025均有可觀貢獻）。**
+**Conclusion: with market cap ≤ NT$10B, Sharpe jumps from 0.47 to 2.82 and maximum drawdown shrinks by an order of magnitude. An 8% gain in a large cap is mostly real momentum that continues (shorts get squeezed), while an 8% gain in a small cap is more often emotional chasing (it tends to fall back the next day).**
 
-#### 3.7 當沖限制分類
-*（註：本節基於早期版本參數，漲幅門檻8%，作為研究過程記錄保留）*
+※ This is exploration from the early (8% gain) version; the full v6 market-cap × turnover cross analysis is in §3.16.
 
-依台灣現股當沖規則，將事件分為三類：
-可現股當沖賣 / 暫停先賣後買 / 可資券沖。
+#### 3.5 Turnover filter (grid search)
+Tested turnover floors of 0.5% / 1% / 1.5% / 2% / 3% / 5% / no limit.
 
-![當沖限制三分類績效](output/daytrade_class.png)
+![Turnover grid search](output/turnover_grid.png)
 
-**結論：約80%事件同時具備融券額度（class 3），
-且該子集表現略優於全體（Sharpe 3.31 vs 3.16），
-顯示借券可行性的疑慮部分獲得緩解，惟仍須查證實際券源鬆緊。**
+**Conclusion: the higher the turnover, the better the short performance; low-turnover strong stocks are where the strategy's net losers come from.**
 
-> **補充（最終策略）：** 最終策略將兩類分開回測，
-> 可現股當沖賣為主要執行管道，
-> 可資券沖為次要管道（需額外確認券源與借券費）。
-> 兩者績效見「最終策略與績效」章節。
+※ This is exploration from the early (8% gain) version; the full v6 market-cap × turnover cross analysis is in §3.16.
 
-#### 3.8 分點籌碼分析
-*（註：本節基於早期版本參數，漲幅門檻8%，作為研究過程記錄保留）*
+#### 3.6 Market cap + turnover combined
+Stacked the two filters (market cap ≤ NT$10B and turnover ≥ 0.5%).
+**Conclusion: Sharpe reaches 3.16 and maximum drawdown shrinks to -26,140; the yearly breakdown is positive in 10 of 12 years and does not rely on a single year (2021, 2023, 2024 and 2025 all contribute meaningfully).**
 
-測試兩種分點特徵（資料僅涵蓋2022年後）：
+#### 3.7 Day-trading restriction classes
+*(Note: this section uses early parameters with an 8% gain threshold and is kept as a record of the research process)*
 
-**1. 追高分點數**（最高價位買進分點數量）
+Following Taiwan's cash day-trading rules, events were split into three classes: day-trade sell allowed / sell-first suspended / margin/short day trade.
 
-| 分組 | 事件筆數 | 平均每筆損益 | Sharpe | 勝率 |
+![Performance by day-trading restriction class](output/daytrade_class.png)
+
+**Conclusion: about 80% of events also have short-sale quota (class 3), and that subset performs slightly better than the whole (Sharpe 3.31 vs 3.16), which partly eases the concern about borrow availability, though actual borrow supply still needs checking.**
+
+> **Addendum (final strategy):** the final strategy backtests the two classes separately: day-trade sell allowed is the main execution channel, and margin/short day trade is the secondary channel (borrow supply and fees need extra confirmation). Results for both are in the "final strategy and performance" section.
+
+#### 3.8 Broker-branch data
+*(Note: this section uses early parameters with an 8% gain threshold and is kept as a record of the research process)*
+
+Tested two broker-branch features (data covers only 2022 onward):
+
+**1. Number of brokers chasing the high** (number of branches that bought at the day's highest price)
+
+| Group | Events | Average P&L per trade | Sharpe | Win rate |
 |---|---|---|---|---|
-| 1-2個 | 26 | 708元 | 5.78 | 61.5% |
-| 3-5個 | 27 | 592元 | 3.98 | 63.0% |
-| 6個以上 | 110 | 792元 | 4.19 | 60.0% |
+| 1–2 | 26 | NT$708 | 5.78 | 61.5% |
+| 3–5 | 27 | NT$592 | 3.98 | 63.0% |
+| 6 or more | 110 | NT$792 | 4.19 | 60.0% |
 
-累積損益曲線（下圖）容易因樣本數差異造成誤導——「6個以上」組
-事件數是其他組的4倍，總損益自然較高。但比較「平均每筆損益」
-與「Sharpe」後可發現，三組品質其實相近（平均每筆約600-800元，
-Sharpe在4-6之間跳動、無單調關係），顯示追高分點數對隔日放空
-績效沒有穩定的區分力，原假設不成立。
+A cumulative P&L curve is easily misleading because of the different sample sizes — the "6 or more" group has 4 times as many events as the others, so its total P&L is naturally higher. Comparing "average P&L per trade" and "Sharpe" instead shows the three groups are of similar quality (about NT$600–800 per trade, Sharpe bouncing between 4 and 6 with no monotonic relationship), so the number of brokers chasing the high has no stable power to separate next-day short performance; the original hypothesis does not hold.
 
+**2. Main-broker concentration** (share of volume bought by the top three net-buying branches)
 
-**2. 主力集中度**（前三大買超分點占成交量比例）
+![Performance by main-broker concentration group](output/broker_concentration.png)
 
-![主力集中度分組績效](output/broker_concentration.png)
+**Conclusion: against intuition, the low-concentration group (<10%, scattered retail chasing) has the highest win rate (71.7%), better than the high-concentration group (~55%). A likely explanation is that stocks controlled by a main player still have support the next day, while stocks pushed up by retail have no follow-through buyers and fall back naturally. But because broker data exists only from 2022, the sample (53 trades) is small, so this is listed as a "potential filter" rather than formally adopted.**
 
-**結論：與直覺相反，低集中度（<10%，散戶分散追買）組勝率最高（71.7%），
-優於高集中度組（~55%）。推測主力控盤股隔日仍有撐盤力道，
-散戶推升的個股則無人接手、易自然回落。
-惟此特徵受限於分點資料僅2022年後可用，樣本量（53筆）偏少，
-暫列為「潛力濾網」而非正式採用。**
+#### 3.9 Robustness re-test of the strong-stock threshold (with the full filters)
+*(Note: this section uses early parameters with an 8% gain threshold and is kept as a record of the research process)*
 
-#### 3.9 強勢股門檻穩健性複測（含完整濾網）
-*（註：本節基於早期版本參數，漲幅門檻8%，作為研究過程記錄保留）*
+With the market-cap + turnover filters applied, re-tested thresholds of 5%–9%.
 
-在市值+周轉率濾網已套用的前提下，重新測試門檻5%-9%。
+![Threshold grid search (with filters)](output/threshold_grid_with_filters.png)
 
-![門檻Grid Search（含濾網）](output/threshold_grid_with_filters.png)
-
-| 門檻 | 交易筆數 | 總損益 | 勝率 | Sharpe | 最大回撤 |
+| Threshold | Trades | Total P&L | Win rate | Sharpe | Max drawdown |
 |---|---|---|---|---|---|
 | 5% | 2669 | +661,215 | 59.8% | 1.69 | -112,199 |
 | 6% | 1605 | +509,640 | 60.7% | 2.22 | -58,517 |
@@ -196,397 +161,287 @@ Sharpe在4-6之間跳動、無單調關係），顯示追高分點數對隔日�
 | 8% | 389 | +188,775 | 58.6% | 3.16 | -26,140 |
 | 9% | 115 | +45,612 | 53.0% | 3.27 | -10,821 |
 
-**結論：加入濾網後，門檻5%-8%區間勝率穩定在58-61%、全數正報酬，
-顯示策略edge對門檻選擇不敏感（非過度擬合單一參數）。
-門檻選擇成為「總報酬規模」與「風險調整後報酬」的權衡：
-門檻越低，總損益與容量越大但Sharpe較低；
-門檻越高，Sharpe與回撤控制越佳但絕對金額縮小。
-最終採用的8%是偏向Sharpe優化的折衷點；
-若以容量與總報酬為優先，6%-7%是更具吸引力的選擇。**
+**Conclusion: with the filters added, win rates for thresholds of 5%–8% are stable at 58–61% and all returns are positive, so the strategy's edge is not sensitive to the threshold (not overfit to a single parameter). The threshold becomes a trade-off between "total return size" and "risk-adjusted return": a lower threshold gives more total P&L and capacity but a lower Sharpe; a higher threshold gives better Sharpe and drawdown control but smaller absolute amounts. The 8% finally used is a compromise leaning toward Sharpe; if capacity and total return come first, 6%–7% is more attractive.**
 
-#### 3.10 停損優化（Grid Search）
-測試停損 1%-10% 及不設停損。下圖為 **v6 的「前日收盤停損基準」**
-（停損價 = 前日收盤 × (1+停損%)）下的 grid 結果。
-（原本 8% 版本採「進場價停損」，其結論已不適用於 v6；本圖為前日收盤基準版本。）
+#### 3.10 Stop-loss optimization (grid search)
+Tested stops of 1%–10% and no stop. The chart below is the grid under **v6's "previous-close stop basis"** (stop price = previous close × (1 + stop %)). (The original 8% version used an "entry-price stop", whose conclusions no longer apply to v6; this chart is the previous-close version.)
 
-![停損Grid Search結果（前日收盤停損基準）](output/stoploss_grid_v2.png)
+![Stop-loss grid search (previous-close stop basis)](output/stoploss_grid_v2.png)
 
-**結論（前日收盤停損基準）：** 在此基準下，緊停損（1-3%）表現很差——
-個股高開 0-4% 時 `前日收盤×(1+緊停損%)` 常落在進場價附近甚至以下，導致
-「開盤即觸發」把訊號洗掉；Sharpe 隨停損放寬單調上升，於 **9%→10%→不設**
-趨於平頂。策略本質為「開盤空、收盤補」的日內均值回歸單，不宜緊停損；
-最終採 9%（前日收盤基準），幾乎不觸發、僅提供災難保護。
+**Conclusion (previous-close stop basis):** under this basis tight stops (1–3%) perform badly — when a stock opens 0–4% higher, `previous close × (1 + tight stop %)` is often near or even below the entry price, so the stop "triggers at the open" and washes out the signal. Sharpe rises monotonically as the stop widens and flattens out at **9% → 10% → no stop**. The strategy is essentially an intraday mean-reversion trade ("short at the open, cover at the close") and should not use a tight stop; the final choice is 9% (previous-close basis), which almost never triggers and only provides disaster protection.
 
-#### 3.11 櫃買開盤觀察時間優化
-*（註：本節基於早期版本參數，漲幅門檻8%，作為研究過程記錄保留）*
+#### 3.11 Optimizing the TPEx opening observation time
+*(Note: this section uses early parameters with an 8% gain threshold and is kept as a record of the research process)*
 
-測試櫃買指數（TPEx）開盤後09:00:00~09:10:00之間，
-不同時間點作為region判斷依據，對策略績效的影響。
-使用5秒級盤中資料（TaiwanStockEvery5SecondsIndex, data_id='TPExIndex'），
-先以5秒粒度掃描121個切片找出大致趨勢，
-再以1分鐘粒度複測確認穩定性，避免單點過擬合。
+Tested how using different points in time between 09:00:00 and 09:10:00 after the TPEx open to classify the region affects strategy performance. Using 5-second intraday data (TaiwanStockEvery5SecondsIndex, data_id='TPExIndex'), first scanned 121 slices at 5-second granularity to see the overall trend, then re-tested at 1-minute granularity to confirm stability and avoid overfitting a single point.
 
-![開盤時間優化（1分鐘粒度）](output/tpex_timing_heatmap_1min.png)
+![Opening-time optimization (1-minute granularity)](output/tpex_timing_heatmap_1min.png)
 
-**結論：**
-- 09:00:00時集合競價尚未穩定，Sharpe接近0，不可用
-- 09:01:00~09:06:00逐步爬升至接近日線open基準（Sharpe 3.16）
-- 09:07:00~09:10:00形成穩定高原區（平均Sharpe 3.63，
-  持續3分鐘），而非單點突出的雜訊尖峰
-- 峰值出現在09:07:00（Sharpe 3.85），且鄰近時間點同樣維持高水準，
-  顯示此區間具有訊號穩定性，非過度擬合
+**Conclusion:**
+- At 09:00:00 the opening auction has not settled; Sharpe is near 0 and unusable
+- From 09:01:00 to 09:06:00 Sharpe climbs gradually to near the daily-open baseline (Sharpe 3.16)
+- 09:07:00–09:10:00 forms a stable plateau (mean Sharpe 3.63, lasting 3 minutes), not a noisy single-point spike
+- The peak is at 09:07:00 (Sharpe 3.85), and neighboring times stay high too, so the window has a stable signal and is not overfit
 
-**最終採用：以09:07:00作為TPEx開盤觀察時間點**
-（相較於原先使用日線收盤後才能取得的open，
-此設計使訊號可於開盤後7分鐘內確認，具備實務操作可行性）
+**Final choice: use 09:07:00 as the TPEx opening observation time** (compared with the daily open, which is only available after the close, this lets the signal be confirmed within 7 minutes of the open, which is practical for live trading)
 
-#### 3.12 開盤Gap區間分析
-測試強勢股隔日開盤Gap（相對前日收盤）不同區間的放空績效。
-下圖為 **v6 版**（TX AND TPEx、漲幅5-9.5%、前日收盤停損、流動性上限倉位）
-下的單一桶與連續範圍分析。
+#### 3.12 Opening-gap range analysis
+Tested short performance for different ranges of strong stocks' next-day opening gap (relative to the previous close). The chart below is the single-bucket and continuous-range analysis under **the three-index signal (TX AND TAIEX AND TPEx)** with the v6 engine (gain 5–9.5%, previous-close stop, liquidity-capped sizing).
 
-Gap定義：(T+1日 open - T日 close) / T日 close
+Gap definition: (open on T+1 − close on T) / close on T
 
-![開盤Gap區間分析（v6）](output/gap_range_v2.png)
+![Opening-gap range analysis](output/gap_range_v2.png)
 
-**Gap 濾網最終從 0%~4% 改為 -3%~不限。** 早期（漲幅8%、固定張數、進場價停損）
-版本結論為「0%~4% 小幅高開最佳」；但改用 v6 引擎（固定金額/前日收盤停損）
-重測後此結論被推翻——**納入低開至 -3% 反而 Calmar 與總損益俱佳**：
-單一桶最佳為 D（2%~4%，Calmar 6.44），而**連續範圍以「-3%~不限」最佳**
-（總損益最高、回撤反而最小）。整體顯示在 v6 條件下 **Gap 濾網的邊際貢獻較小**
-（見 §3.15 濾網消融：拿掉 Gap 下限 Calmar 僅由 6.93 微降至 5.89），
-故最終 Gap 濾網定為 **-3%~不限**（只排除大幅低開）。
+**The gap filter was finally changed from 0%–4% to -3%–no limit.** The early version (8% gain, fixed lots, entry-price stop) concluded that "a small gap up of 0%–4% is best"; re-testing with the v6 engine (fixed amount / previous-close stop) overturned that — **including gap-downs to -3% gives better Calmar and total P&L**: the best single bucket is D (2%–4%, Calmar 6.44), while **the best continuous range is "-3%–no limit"** (highest total P&L with the smallest drawdown). Overall, **the gap filter contributes little at the margin** under v6 (see the §3.15 filter ablation: dropping the gap floor only lowers Calmar from 6.93 to 5.89), so the final gap filter is **-3%–no limit** (only large gap-downs are excluded).
 
-#### 3.13 倉位管理 Grid Search
-*（註：本節基於早期版本參數，漲幅門檻8%，作為研究過程記錄保留）*
+#### 3.13 Position-sizing grid search
+*(Note: this section uses early parameters with an 8% gain threshold and is kept as a record of the research process)*
 
-測試「開盤量調整倉位」的最佳參數組合。
+Tested the best parameters for "opening-volume adjusted sizing".
 
-倉位公式：
-下單金額 = 基準金額 × min(1, 當日開盤量 / 前N日均量)
-並不超過 當日開盤量 × 開盤價 × 上限係數
+Sizing formula:
+order amount = base amount × min(1, today's opening volume / N-day average volume), and no more than today's opening volume × open price × cap coefficient
 
-Grid 參數：
-- 基準金額：50,000 / 100,000 / 200,000
-- 均量天數N：5 / 10 / 20
-- 開盤量上限係數：0.5% / 1% / 2%
-共 27 組
+Grid parameters:
+- Base amount: 50,000 / 100,000 / 200,000
+- Average-volume days N: 5 / 10 / 20
+- Opening-volume cap coefficient: 0.5% / 1% / 2%
 
-![倉位管理Grid Search熱力圖](output/position_sizing_grid.png)
+27 combinations in total
 
-**結論：**
-Sharpe 幾乎只由「均量天數N」決定，與基準金額和上限係數無關。
-N=20日（Sharpe 0.76）> N=10日（0.75）> N=5日（0.68）。
+![Position-sizing grid search heatmap](output/position_sizing_grid.png)
 
-基準金額和上限係數只等比例縮放總損益與回撤（Sharpe不變），
-因此選擇上純粹依資金規模與回撤容忍度決定：
+**Conclusion:**
+Sharpe is determined almost only by the "average-volume days N" and does not depend on the base amount or the cap coefficient. N = 20 days (Sharpe 0.76) > N = 10 days (0.75) > N = 5 days (0.68).
 
-| 版本 | 基準金額 | 均量N | 上限係數 | 總損益 | Sharpe | 最大回撤 |
+The base amount and cap coefficient only scale total P&L and drawdown proportionally (Sharpe unchanged), so the choice depends purely on capital size and drawdown tolerance:
+
+| Version | Base amount | Avg-volume N | Cap coefficient | Total P&L | Sharpe | Max drawdown |
 |---|---|---|---|---|---|---|
-| 保守 | 50,000 | 20日 | 2.0% | +101,552 | 0.76 | -20,207 |
-| 中庸（最終採用）| 100,000 | 20日 | 0.5% | +192,442 | 0.76 | -37,436 |
-| 積極 | 200,000 | 20日 | 1.0% | +384,937 | 0.76 | -74,879 |
+| Conservative | 50,000 | 20 days | 2.0% | +101,552 | 0.76 | -20,207 |
+| Moderate (adopted) | 100,000 | 20 days | 0.5% | +192,442 | 0.76 | -37,436 |
+| Aggressive | 200,000 | 20 days | 1.0% | +384,937 | 0.76 | -74,879 |
 
-最終採用中庸版（基準10萬、N=20日、上限0.5%），
-兼顧絕對報酬與回撤控制。
+The moderate version (base NT$100k, N = 20 days, cap 0.5%) was adopted, balancing absolute return and drawdown control.
 
-> **後續（v5）：** 由於「均量調整」本質上只是縮放（Sharpe 幾乎只由 N 決定），
-> 最終改用更簡潔的「基準金額 100 萬 + 開盤成交額 10% 流動性上限」取代此 N 天均量法，
-> 詳見 CHANGELOG.md 的 v4→v5。上方 grid 為當時探索的歷史紀錄。
+> **Later (v5):** because the "average-volume adjustment" is essentially just scaling (Sharpe depends almost only on N), it was later replaced by the simpler "base amount NT$1M + liquidity cap of 10% of opening turnover"; see v4→v5 in CHANGELOG.md. The grid above is the historical record of that exploration.
 
-#### 3.14 指數條件消融（TAIEX 移除）
-固定其餘濾網（漲幅5-9.5% × 市值≤200億 × 周轉≥1% × Gap -3%~不限、
-倉位/停損/成本同最終版），測試 8 種指數訊號組合對績效的影響。
+#### 3.14 Index-condition ablation (removing TAIEX)
+With the other filters fixed (gain 5–9.5% × market cap ≤ NT$20B × turnover ≥ 1% × gap -3%–no limit; sizing / stop / costs as in the final version), tested how 8 index-signal combinations affect performance.
 
-![指數條件消融](output/index_ablation.png)
+![Index-condition ablation](output/index_ablation.png)
 
-**結論：**
-- **不用指數**（無差別放空所有強勢股）大虧 -2,658萬、Calmar -0.58——
-  指數「開低走高」訊號才是策略的核心 edge。
-- 任一指數都能翻正；**TX 單一最強**（Calmar 4.87），TPEx 次之（3.88）、
-  TAIEX 最弱（3.29）。
-- **TX AND TPEx 的 Calmar 最高（6.93）**，優於原本的三指數（6.44）：
-  交易數多約 47%（3,327 vs 2,267）、總損益更高（+1,201萬 vs +955萬）。
-- **TAIEX 是稀釋因子**：TAIEX 與 TX 同為大盤、高度相關，加入後額外資訊有限，
-  卻過度收斂樣本。故 **v6 移除 TAIEX，訊號改為 TX AND TPEx**。
+**Conclusion:**
+- **No index filter** (shorting every strong stock regardless) loses NT$26.58M with Calmar -0.58 — the index "open lower, close higher" signal is the strategy's core edge.
+- Any single index turns the result positive; **TX alone is strongest** (Calmar 4.87), TPEx next (3.88), TAIEX weakest (3.29).
+- **TX AND TPEx has the highest Calmar (6.93)**, better than the original three indices (6.44): about 47% more trades (3,327 vs 2,267) and higher total P&L (+NT$12.01M vs +NT$9.55M).
+- **TAIEX is a diluting factor:** TAIEX and TX are both the broad market and highly correlated, so adding TAIEX brings little extra information but narrows the sample too much. **v6 therefore drops TAIEX and the signal becomes TX AND TPEx.**
 
-| 指數組合 | 交易筆數 | 總損益 | Calmar | 勝率 | 調整後Sharpe |
+| Index combination | Trades | Total P&L | Calmar | Win rate | Adjusted Sharpe |
 |---|---|---|---|---|---|
-| 不用指數 | 46,518 | -26,576,008 | -0.58 | 55.06% | -0.49 |
-| 只用 TX | 10,248 | +23,852,753 | 4.87 | 59.04% | 0.98 |
-| 只用 TAIEX | 8,366 | +16,693,031 | 3.29 | 58.55% | 0.72 |
-| 只用 TPEx | 4,835 | +11,565,742 | 3.88 | 58.10% | 0.60 |
+| No index filter | 46,518 | -26,576,008 | -0.58 | 55.06% | -0.49 |
+| Only TX | 10,248 | +23,852,753 | 4.87 | 59.04% | 0.98 |
+| Only TAIEX | 8,366 | +16,693,031 | 3.29 | 58.55% | 0.72 |
+| Only TPEx | 4,835 | +11,565,742 | 3.88 | 58.10% | 0.60 |
 | TX AND TAIEX | 5,686 | +16,174,953 | 4.27 | 59.41% | 0.81 |
-| **TX AND TPEx（v6 採用）** | 3,327 | +12,011,857 | **6.93** | 59.84% | 0.72 |
+| **TX AND TPEx (adopted in v6)** | 3,327 | +12,011,857 | **6.93** | 59.84% | 0.72 |
 | TAIEX AND TPEx | 2,649 | +8,538,295 | 3.64 | 59.15% | 0.52 |
 | TX AND TAIEX AND TPEx | 2,267 | +9,554,408 | 6.44 | 60.26% | 0.62 |
 
-#### 3.15 濾網消融分析
-研究目的：驗證現有濾網組合是否為必要，而非過度擬合——固定訊號（TX AND TPEx）、
-停損、倉位與成本，逐一移除各層濾網，觀察對 Calmar 等指標的影響。
+#### 3.15 Filter ablation
+Purpose: check whether each filter is needed rather than overfit — with the signal (TX AND TPEx), stop, sizing and costs fixed, remove one filter layer at a time and observe the effect on Calmar and other metrics.
 
-![濾網消融分析](output/filter_ablation.png)
+![Filter ablation](output/filter_ablation.png)
 
-| 組合 | 交易筆數 | 觸發天數 | 總損益 | 最大回撤 | Calmar | 勝率 | 調整後Sharpe | 均比損益 |
+| Combination | Trades | Trigger days | Total P&L | Max drawdown | Calmar | Win rate | Adjusted Sharpe | P&L per trade |
 |---|---|---|---|---|---|---|---|---|
-| **1. 全部濾網(v6)** | 3,327 | 208 | +12,011,857 | -1,733,339 | **6.93** | 59.84% | 0.72 | 3,610 |
-| 2. 拿掉漲幅上限 | 6,067 | 208 | +218,371 | -6,283,502 | 0.03 | 55.13% | 0.01 | 36 |
-| 3. 拿掉市值 | 4,191 | 208 | +12,513,841 | -2,007,323 | 6.23 | 58.94% | 0.61 | 2,986 |
-| 4. 拿掉周轉率 | 5,440 | 208 | +8,715,305 | -4,032,009 | 2.16 | 57.15% | 0.41 | 1,602 |
-| 5. 拿掉Gap下限 | 3,480 | 208 | +11,441,613 | -1,941,475 | 5.89 | 59.31% | 0.66 | 3,288 |
-| 6. 只用漲幅濾網 | 7,491 | 210 | -4,641,881 | -7,529,851 | -0.62 | 53.02% | -0.17 | -620 |
-| 7. 完全不設濾網 | 401,660 | 210 | -547,911,993 | -573,849,336 | -0.95 | 36.88% | -0.99 | -1,364 |
+| **1. All filters (v6)** | 3,327 | 208 | +12,011,857 | -1,733,339 | **6.93** | 59.84% | 0.72 | 3,610 |
+| 2. Drop gain cap | 6,067 | 208 | +218,371 | -6,283,502 | 0.03 | 55.13% | 0.01 | 36 |
+| 3. Drop market cap | 4,191 | 208 | +12,513,841 | -2,007,323 | 6.23 | 58.94% | 0.61 | 2,986 |
+| 4. Drop turnover | 5,440 | 208 | +8,715,305 | -4,032,009 | 2.16 | 57.15% | 0.41 | 1,602 |
+| 5. Drop gap floor | 3,480 | 208 | +11,441,613 | -1,941,475 | 5.89 | 59.31% | 0.66 | 3,288 |
+| 6. Gain filter only | 7,491 | 210 | -4,641,881 | -7,529,851 | -0.62 | 53.02% | -0.17 | -620 |
+| 7. No filters | 401,660 | 210 | -547,911,993 | -573,849,336 | -0.95 | 36.88% | -0.99 | -1,364 |
 
-**結論：**
-v6 濾網組合的 Calmar（6.93）是所有測試組合中最高的，
-證明每一層濾網都在管理特定風險，非過度擬合：
+**Conclusion:** the v6 filter set's Calmar (6.93) is the highest of all tested combinations, showing that each filter layer manages a specific risk and is not overfit:
 
-- **漲幅上限（9.5%）為最關鍵濾網**，拿掉後 Calmar 崩潰至 0.03，
-  因為未排除的鎖漲停股隔日不回檔，放空造成巨額虧損
-- **周轉率濾網**次之，拿掉後 Calmar 降至 2.16，反映低流動性股的雜訊與衝擊成本
-- **Gap 下限**貢獻中等，拿掉後 Calmar 降至 5.89
-- **市值濾網**貢獻最小（6.93→6.23），主要作用是壓低回撤而非提升報酬
+- **The gain cap (9.5%) is the most important filter**; without it Calmar collapses to 0.03, because stocks locked at limit-up that are no longer excluded do not pull back the next day, and shorting them causes large losses
+- **The turnover filter** comes next; without it Calmar drops to 2.16, reflecting the noise and impact cost of illiquid stocks
+- **The gap floor** contributes moderately; without it Calmar drops to 5.89
+- **The market-cap filter** contributes least (6.93→6.23); its main effect is lowering drawdown rather than raising returns
 
-極端對照驗證：完全不設任何濾網時，策略在 40 萬筆交易上
-虧損 5.48 億元、勝率僅 36.88%，證明濾網組合是策略獲利的必要前提，
-而非事後挑選最佳參數的過擬合結果。
+Extreme comparison: with no filters at all, the strategy loses NT$548M over 400,000 trades with a win rate of only 36.88%, showing that the filter set is a prerequisite for profitability rather than an overfit choice of best parameters after the fact.
 
-#### 3.16 市值×周轉率 v6版完整交叉Grid
-在 v6 基礎（TX AND TPEx、漲幅5%~9.5%、Gap -3%~不限）上，重新測試
-市值上限 × 周轉率下限的 30 組完整交叉（6 市值 × 5 周轉率），
-驗證現行參數是否為最優解。
+#### 3.16 Full market-cap × turnover cross grid (v6)
+On the v6 base (TX AND TPEx, gain 5%–9.5%, gap -3%–no limit), re-tested all 30 combinations of market-cap cap × turnover floor (6 market-cap levels × 5 turnover levels) to check whether the current parameters are optimal.
 
-![v6市值周轉率交叉熱力圖](output/filter_grid_v6_heatmap.png)
+![v6 market-cap × turnover cross heatmap](output/filter_grid_v6_heatmap.png)
 
-**前 5 名（依 Calmar）：**
+**Top 5 (by Calmar):**
 
-| 排名 | 市值上限 | 周轉率下限 | 交易筆數 | 總損益 | Calmar | 調整後Sharpe |
+| Rank | Market-cap cap | Turnover floor | Trades | Total P&L | Calmar | Adjusted Sharpe |
 |---|---|---|---|---|---|---|
-| **1** | **200億** | **1%** | 3,327 | +12,011,857 | **6.93** | 0.72 |
-| 2 | 不限 | 1% | 4,191 | +12,513,841 | 6.23 | 0.61 |
-| 3 | 200億 | 2% | 2,384 | +8,954,613 | 6.04 | 0.71 |
-| 4 | 不限 | 2% | 2,997 | +9,389,825 | 5.40 | 0.61 |
-| 5 | 100億 | 2% | 1,877 | +6,796,938 | 5.23 | 0.69 |
+| **1** | **NT$20B** | **1%** | 3,327 | +12,011,857 | **6.93** | 0.72 |
+| 2 | No limit | 1% | 4,191 | +12,513,841 | 6.23 | 0.61 |
+| 3 | NT$20B | 2% | 2,384 | +8,954,613 | 6.04 | 0.71 |
+| 4 | No limit | 2% | 2,997 | +9,389,825 | 5.40 | 0.61 |
+| 5 | NT$10B | 2% | 1,877 | +6,796,938 | 5.23 | 0.69 |
 
-**結論：**
-現行 v6 參數（市值≤200億、周轉率≥1%）在 30 組交叉中 Calmar 最高（6.93），
-證明並非隨意選擇，而是系統性搜索後的最優解。
-周轉率≥1% 是最關鍵的甜蜜帶，過低（≤0.5% 或不限）會顯著拉低 Calmar。
-市值上限主要作用是控制回撤而非提升報酬——
-若想追求更高絕對報酬且能容忍略大回撤，
-可考慮放寬至「市值不限 × 周轉率1%」（總損益 +12.5M，Calmar 6.23）。
+**Conclusion:** the current v6 parameters (market cap ≤ NT$20B, turnover ≥ 1%) have the highest Calmar (6.93) of the 30 combinations, so they are not an arbitrary choice but the best result of a systematic search. Turnover ≥ 1% is the key sweet spot; going lower (≤ 0.5% or no limit) clearly lowers Calmar. The market-cap cap mainly controls drawdown rather than raising returns — to go for higher absolute returns while tolerating a slightly larger drawdown, "no market-cap limit × turnover 1%" is an option (total P&L +NT$12.5M, Calmar 6.23).
 
-#### 3.17 完整四維Grid與策略雙版本（穩健 v6 vs 積極 TX-only）
-把指數組合 × 市值 × 周轉率 × Gap 做四維全交叉（3×4×3×4 = 144 組）。
-結果 **v6（TX+TPEx / 200億 / 1% / -3%~不限）在 144 組中 Calmar 排名第 1（6.93）**，
-證明現行參數是完整搜索後的全域最優（Calmar 準則）。
+#### 3.17 Full four-dimensional grid and two strategy versions (robust v6 vs aggressive TX-only)
+A full four-way cross of index combination × market cap × turnover × gap (3×4×3×4 = 144 combinations). **v6 (TX+TPEx / NT$20B / 1% / -3%–no limit) ranks 1st of 144 by Calmar (6.93)**, showing the current parameters are the global optimum of the full search (by the Calmar criterion).
 
-但若改以「絕對報酬 / Sharpe / 容量」為目標，排名第 9 的
-**「只用 TX」路線**（市值≤100億、周轉≥0.5%、Gap≥0%）另成一格：
+But if the goal is absolute return / Sharpe / capacity, the 9th-ranked **"TX only" route** (market cap ≤ NT$10B, turnover ≥ 0.5%, gap ≥ 0%) stands apart:
 
-##### 策略雙版本對比
+##### The two strategy versions
 
-| 指標 | 穩健型 v6（TX+TPEx，Calmar優先）| 積極型 TX-only（報酬優先）|
+| Metric | Robust v6 (TX+TPEx, Calmar first) | Aggressive TX-only (return first) |
 |---|---|---|
-| 交易筆數 | 3,327 | 7,006 |
-| 觸發天數 | 208 | 601 |
-| 總損益 | +12,011,857 | +18,990,695 |
-| 勝率 | 59.84% | 60.63% |
+| Trades | 3,327 | 7,006 |
+| Trigger days | 208 | 601 |
+| Total P&L | +12,011,857 | +18,990,695 |
+| Win rate | 59.84% | 60.63% |
 | Calmar | **6.93** | 5.70 |
-| 調整後Sharpe | 0.72 | **1.13** |
-| 最大回撤 | **-1,733,339** | -3,334,016 |
-| 逐年為正 | **11/12** | 10/12 |
+| Adjusted Sharpe | 0.72 | **1.13** |
+| Max drawdown | **-1,733,339** | -3,334,016 |
+| Positive years | **11/12** | 10/12 |
 
-兩者是**風險偏好的分歧**而非優劣：TX-only 觸發天數近 3 倍、交易更分散，
-故**日頻 Sharpe 更高（1.13）**、報酬多 58%、容量大得多；但**單一最大回撤約 2 倍**，
-故 Calmar 較低。v6 則回撤最小、逐年最穩，為預設採用版本。
+The two differ in **risk preference**, not quality: TX-only has nearly 3 times as many trigger days and more spread-out trades, so its **daily Sharpe is higher (1.13)**, returns are 58% higher and capacity is much larger; but its **largest single drawdown is about twice as big**, so its Calmar is lower. v6 has the smallest drawdown and the steadiest years, and is the default version.
 
-##### TX-only 最大回撤細部分析
-![TX-only 資金曲線與最大回撤區間](output/tx_only_drawdown.png)
+##### TX-only maximum drawdown in detail
+![TX-only equity curve and maximum drawdown period](output/tx_only_drawdown.png)
 
-TX-only 的最大回撤為 **2022-10-21 → 2023-09-14（-331萬）**，橫跨 63 個交易日
-／328 曆日，並已於 **2024-06-11 回復前高**。關鍵是其**性質為「分散型長期磨損」
-而非單一事件**：
+TX-only's maximum drawdown runs from **2022-10-21 to 2023-09-14 (-NT$3.31M)**, spanning 63 trading days / 328 calendar days, and **recovered to the previous high on 2024-06-11**. The key point is that it is **a spread-out, long grind rather than a single event**:
 
-- 該區間 767 筆交易、勝率降至 52.28%（全期 60.6%）——是**全市場性的 edge 減弱**期
-- 最差單一交易日僅占區間虧損 23.3%；虧損前 5 檔個股合計占 28.7%；
-  區間內 506 檔中有 251 檔虧損——**無任何單日或單股主導**
-- 相較「單筆爆倉」，這種分散型回撤較可透過分散與部位控制管理，且事後完整回復
+- The period has 767 trades with the win rate down to 52.28% (60.6% for the full period) — a **market-wide weakening of the edge**
+- The worst single trading day accounts for only 23.3% of the period's loss; the 5 worst stocks together account for 28.7%; 251 of 506 stocks in the period lost money — **no single day or single stock dominates**
+- Compared with a "single blow-up", this kind of spread-out drawdown is easier to manage with diversification and position control, and it fully recovered afterwards
 
-**結論：** v6 為預設（穩健、Calmar 全域最優、回撤最小）；
-TX-only 為可選的積極版本（報酬與 Sharpe 更高、容量大，但需承受約 2 倍且長達
-近一年的分散型回撤）。兩版皆通過 2015–2026 全期驗證。
+**Conclusion:** v6 is the default (robust, global Calmar optimum, smallest drawdown); TX-only is an optional aggressive version (higher return and Sharpe, larger capacity, but it has to endure a spread-out drawdown about twice as large and lasting nearly a year). Both versions hold up over the full 2015–2026 period.
 
-#### 3.18 倉位管理探索（ATR失敗 / 市值分級）
+#### 3.18 Position-sizing exploration (ATR failed / market-cap tiers)
 
-> ※ 本節記錄之市值連續函數倉位**經 review 後未採用**（校準常數依歷史資料反推、
-> 非市場機制推導），現行策略倉位＝ v6 等權（固定金額 + 流動性上限）。
-> 以下**保留作為研究過程記錄**，呈現探索結果，不作為採用建議。
+> ※ The continuous market-cap sizing recorded in this section was **not adopted after review** (its calibration constant was back-solved from historical data rather than derived from a market mechanism); current sizing = v6 equal weight (fixed amount + liquidity cap). The material below is **kept as a record of the research process** to show the exploration results, not as a recommendation.
 
-##### 探索的市值連續函數公式（未採用）
+##### The continuous market-cap formula explored (not adopted)
 
 ```
-市值倍數 = min(2.0, max(0.3, 市值(億) / 100))
-下單金額 = min(153.6萬 × 市值倍數, 開盤成交額 × 10%)
+market-cap multiple = min(2.0, max(0.3, market_cap(NT$100M) / 100))
+order amount = min(NT$1.536M × market-cap multiple, opening turnover × 10%)
 ```
 
-其中 153.6萬 = 100萬（基準金額）× 1.536（校準常數），
-最終股數 = 無條件捨去(下單金額 / 進場價)。
+where NT$1.536M = NT$1M (base amount) × 1.536 (calibration constant), and the final number of shares = floor(order amount / entry price).
 
-##### 兩個邊界值的意義
+##### What the two bounds mean
 
-- **封頂 2.0**：恰為市值篩選上限（200億）自然決定的邊界
-  （市值 200億 ÷ 100億 = 2.0），並非額外調整的自由參數——
-  市值愈高部位愈大，但因標的市值本就 ≤200億，倍數自然不會超過 2.0。
-- **下限 0.3**：避免極小市值股票獲得過小、失去意義的部位。
+- **Cap 2.0:** exactly the boundary set by the market-cap filter (NT$20B) (NT$20B ÷ NT$10B = 2.0), not an extra free parameter — larger market caps get larger positions, but since the stocks are all ≤ NT$20B, the multiple can never exceed 2.0.
+- **Floor 0.3:** prevents very small caps from getting a position so small that it is meaningless.
 
-##### 校準常數 k = 1.536 從何而來
+##### Where the calibration constant k = 1.536 comes from
 
-連續函數的原始形式（k=1，未校準）為：
+The raw (uncalibrated, k = 1) form of the continuous function is:
 
 ```
-下單金額 = 100萬 × 市值倍數 × k
+order amount = NT$1M × market-cap multiple × k
 ```
 
-當 k=1 時，因策略標的（市值≤200億）多數分布在 50~150億 之間，
-市值倍數普遍小於 1，導致 3,327 筆交易的平均下單金額僅 **635,601 元**，
-低於 v6 等權版本的 **980,012 元**。
+With k = 1, because the strategy's stocks (market cap ≤ NT$20B) are mostly between NT$5B and NT$15B, the multiple is generally below 1, so the average order amount over the 3,327 trades is only **NT$635,601**, below **NT$980,012** for the v6 equal-weight version.
 
-若直接比較 k=1 版本與 v6，會混雜「資金分配方式」與「整體規模大小」
-兩種效果，比較並不公平。因此將 k 校準為：
+Comparing the k = 1 version with v6 directly would mix two effects, "how capital is allocated" and "overall size", which is not a fair comparison. So k was calibrated as:
 
 ```
-k = v6平均下單金額 / 原始公式(k=1)平均下單金額
+k = v6 average order amount / raw formula (k=1) average order amount
   = 980,012 / 635,601
   ≈ 1.536
 ```
 
-校準後平均下單金額對齊至 **975,000 元**，與 v6 同一資金量級，
-確保後續的 Calmar 比較（8.91 vs 6.93）純粹反映**資金分配邏輯**的優劣，
-而非規模縮放造成的假象。
+After calibration the average order amount is **NT$975,000**, the same scale as v6, so the later Calmar comparison (8.91 vs 6.93) reflects only the merit of **the allocation logic**, not an artifact of scaling.
 
-##### 倉位方法探索：ATR 失敗、市值成功
+##### Sizing methods explored: ATR failed, market cap worked
 
-在固定訊號/濾網/停損下，系統性探索倉位方法。所有比較都在**同一批交易、
-報酬中性**（平均下單金額校準到 ~98萬）下進行，隔離「聰明的資金分配」與
-「單純降槓桿」。
+With the signal / filters / stop fixed, sizing methods were explored systematically. All comparisons use **the same set of trades and are return-neutral** (average order amount calibrated to about NT$980k), separating "smart allocation" from "simply lower leverage".
 
-| 倉位方法 | Calmar | 判定 |
+| Sizing method | Calmar | Verdict |
 |---|---|---|
-| ATR 波動度・反向（高波動大部位）| 2.55 | ❌ 最差 |
-| ATR 波動度・正向（低波動大部位）| 4.87 | ❌ |
-| 等權（固定金額，v6）| 6.93 | 基準 |
-| 市值三段式 grid（0.6/1.1/1.7）| 7.86 | 高於等權但參數多 |
-| 市值連續函數（即上方公式，未採用）| 8.91 | 探索中最高，惟依賴歷史校準 |
+| ATR volatility, reverse (bigger size for high volatility) | 2.55 | ❌ worst |
+| ATR volatility, normal (bigger size for low volatility) | 4.87 | ❌ |
+| Equal weight (fixed amount, v6) | 6.93 | baseline |
+| Three-tier market-cap grid (0.6/1.1/1.7) | 7.86 | above equal weight but many parameters |
+| Continuous market-cap function (the formula above, not adopted) | 8.91 | highest in the exploration, but relies on historical calibration |
 
-- **ATR 波動度失敗**：正向（低波動大部位）Calmar 4.87、反向（高波動大部位）2.55，
-  兩個方向都劣於等權——**股票波動度不是有效的倉位訊號**（已放棄，程式移至 archive/）。
-- **市值分級呈現訊號**：逐市值組分析（等權下）顯示大型股品質系統性較高
-  （Calmar 大 5.99 > 中 5.37 > 小 3.95），把資金移向大型股在回測中有正向效果。
-- **連續函數回測分數最高**：下單金額 ∝ 市值 在此樣本 Calmar 達 8.91（v6 +29%），
-  惟其報酬中性校準常數（k=1.536）係由歷史平均下單金額反推，非市場機制推導，
-  **經 review 後認為邏輯性不足而未採用**。
+- **ATR volatility failed:** normal (bigger size for low volatility) Calmar 4.87, reverse (bigger size for high volatility) 2.55; both directions are worse than equal weight — **stock volatility is not a useful sizing signal** (dropped; code moved to archive/).
+- **Market-cap tiers show a signal:** a per-market-cap-group analysis (under equal weight) shows systematically better quality for large caps (Calmar large 5.99 > mid 5.37 > small 3.95); moving capital toward large caps helps in the backtest.
+- **The continuous function scores highest in the backtest:** order amount ∝ market cap reaches Calmar 8.91 on this sample (+29% vs v6), but its return-neutral calibration constant (k = 1.536) was back-solved from the historical average order amount rather than derived from a market mechanism, **so after review it was judged to lack a sound rationale and was not adopted**.
 
-##### 穩健性檢驗（封頂 × 下限 20 組掃描，各組重新校準報酬中性）
+##### Robustness check (20 cap × floor settings, each recalibrated to be return-neutral)
 
-![連續函數倉位 clip 參數穩健性](output/marketcap_clip_sensitivity.png)
+![Robustness of the clip parameters for continuous sizing](output/marketcap_clip_sensitivity.png)
 
-合理範圍（封頂1.75~2.25、下限0.2~0.4）Calmar 維持 **8.7~8.9 平頂、無劇烈跳動**，
-就 clip 參數而言非過擬合；封頂 2.0 為上述市值上限自然邊界、完全不 binding。
+In the reasonable range (cap 1.75–2.25, floor 0.2–0.4) Calmar stays on a **flat 8.7–8.9 plateau with no sharp jumps**, so it is not overfit with respect to the clip parameters; cap 2.0 is the natural boundary from the market-cap filter above and never binds.
 
-> **小結（中性陳述）：** 市值連續函數在回測中分數最高，但其報酬中性校準常數
-> 依歷史反推而非市場機制推導，經 review 後未採用；現行策略倉位維持 v6 等權
-> （固定金額 + 流動性上限）。本節保留探索過程供後續研究參考。
+> **Summary (neutral):** the continuous market-cap function scores highest in the backtest, but its return-neutral calibration constant was back-solved from history rather than derived from a market mechanism, so it was not adopted after review; current sizing stays at v6 equal weight (fixed amount + liquidity cap). This section keeps the exploration for future reference.
 
 ---
 
-## 本週研究（7/13 - 7/18）
+## This week's research (7/13 – 7/18)
 
-#### 3.19 轉倉價差修正（即時修正，已採用）
+#### 3.19 Roll-spread correction (real-time correction; adopted)
 
-TX 近月序列在轉倉日會從舊合約跳到新合約，兩者因遠近月基差（contango/backwardation）
-存在價位落差，污染了「當日 open vs 前日 close」的開高/開低判定
-（影響 TX 開低走高 訊號）；日內 close-vs-open 屬同一合約、不受影響，
-故**只有「轉倉日」的 region 可能被誤判**。
+On a roll day the TX near-month series jumps from the old contract to the new one, and the basis between them (contango/backwardation) creates a price gap that contaminates the "today's open vs yesterday's close" open-higher / open-lower classification (affecting the TX "open lower, close higher" signal); the intraday close-vs-open comparison uses the same contract and is unaffected, so **only the region of roll days can be misclassified**.
 
-##### 方法：即時修正取代 Panama back-adjust
-- **Panama back-adjust（事後回補）**：對轉倉日之後整段累積平移，需完整歷史序列，
-  回測可行但**無法套用於實單環境**（實單當下沒有未來資料）。
-- **即時轉倉價差修正**（`data_loader.get_tx_data_roll_adjusted`，**最終採用**）：
-  逐日檢查近月 contract_date 是否較前一日改變（＝當日轉倉）；轉倉日 t 取舊/新
-  合約在**最近一個同時有報價的重疊日** basis（從 t 往前找、basis ≤ t，通常為
-  結算日 t-1）的收盤，`價差 = 新合約收盤(basis) - 舊合約收盤(basis)`；
-  `調整後 open(t) = 原始 open(t) - 價差`，close 不調整。只用當天以前資料、
-  不依賴未來資訊，**回測邏輯與實單下單邏輯一致**。
+##### Method: real-time correction replaces Panama back-adjustment
+- **Panama back-adjustment (after the fact):** shifts every segment after each roll; it needs the full history and works in a backtest but **cannot be used in live trading** (live trading has no future data).
+- **Real-time roll-spread correction** (`data_loader.get_tx_data_roll_adjusted`, **finally adopted**): check each day whether the near-month contract_date differs from the previous day (= a roll day); on roll day t, take the closes of the old and new contracts on **the most recent overlap day where both have prices** (searching back from t, basis ≤ t, usually settlement day t-1): `spread = new contract close(basis) − old contract close(basis)`; `adjusted open(t) = raw open(t) − spread`, close unchanged. Only data available up to that day is used, nothing depends on the future, and **backtest logic matches live order logic**.
 
-##### 轉倉價差描述性統計（137 個轉倉日）
-平均 -33.6 點、絕對值平均 61.9 點、範圍 -516 ~ +258；負價差（新<舊）93 天、
-正價差 43 天——符合台指期常態逆價差（現金股利率高於資金成本）。
+##### Descriptive statistics of the roll spread (137 roll days)
+Mean -33.6 points, mean absolute 61.9 points, range -516 to +258; 93 days with a negative spread (new < old) and 43 with a positive one — consistent with TX futures' usual backwardation (cash dividend yield above funding cost).
 
-##### fallback 覆蓋率
-TX 近月量能常在結算日「後一日」才跳轉，屆時舊合約已下市，t 當天取不到重疊。
-僅用「t 當天重疊」只能修正 **48/137** 個轉倉日；改用「最近可得重疊日」fallback 後
-覆蓋率提升至 **137/137**（當天重疊 48 + 最近重疊日 fallback 89 + 找不到 0）。
+##### Fallback coverage
+TX near-month volume often rolls only on the day *after* settlement, when the old contract has already expired and there is no overlap on day t. Using only "overlap on day t" corrects only **48 of 137** roll days; with the "most recent available overlap day" fallback, coverage rises to **137/137** (48 same-day overlap + 89 most-recent-overlap fallback + 0 not found).
 
-##### 對策略影響（v6 等權，2015–2026）
-| 版本 | 交易筆數 | 總損益 | Calmar |
+##### Effect on the strategy (v6 equal weight, 2015–2026)
+| Version | Trades | Total P&L | Calmar |
 |---|---|---|---|
-| 未修正 | 3,327 | +12,011,857 | 6.93 |
-| 即時修正（僅當天重疊，48/137）| 3,327 | +12,011,857 | 6.93 |
-| **即時修正（含最近重疊日 fallback，137/137）** | 3,260 | +11,618,236 | 6.70 |
+| Uncorrected | 3,327 | +12,011,857 | 6.93 |
+| Real-time correction (same-day overlap only, 48/137) | 3,327 | +12,011,857 | 6.93 |
+| **Real-time correction (with most-recent-overlap fallback, 137/137)** | 3,260 | +11,618,236 | 6.70 |
 
-僅當天重疊版翻轉的轉倉日與 TPEx 訊號無交集，故績效不變；納入 fallback 完整修正
-後 TX 開低走高 610→587 天，部分翻轉日落在 TPEx 訊號日上，使交易 -67 筆、
-Calmar 6.93→6.70。此為移除轉倉跳空誤判訊號後、**邏輯更正確且貼近實單**的結果，
-**已於最終版 `main_final.py` 採用**。
+The roll days flipped by the same-day-overlap version do not coincide with TPEx signal days, so results are unchanged; with the fallback's full correction, TX "open lower, close higher" days go from 610 to 587, some flipped days fall on TPEx signal days, and trades drop by 67 and Calmar from 6.93 to 6.70. This result, after removing misclassified roll-gap signals, is **more logically correct and closer to live trading**, and **is used in the final `main_final.py`**.
 
-（驗證腳本：`rollover_realtime_check.py`；Panama 版探索見 `rollover_spread_check.py`）
+(Validation script: `rollover_realtime_check.py`; Panama exploration in `rollover_spread_check.py`)
 
 ---
 
-#### 3.20 市值×流動性四象限倉位測試（未採用）
+#### 3.20 Market cap × liquidity four-quadrant sizing test (not adopted)
 
-**測試目的：** 承 §3.18（市值連續函數）與 §3.16（市值×周轉率交叉），進一步測試把
-「市值」與「流動性（周轉率）」組成二維象限、對不同象限給不同倉位權重，是否能在
-報酬中性下優於 v6 等權。象限採**動態劃分**——每個觸發日「當天」以該日所有符合
-條件強勢股的市值中位數、周轉率中位數各切一刀，分為四象限。
+**Purpose:** building on §3.18 (continuous market-cap function) and §3.16 (market-cap × turnover cross), test whether combining "market cap" and "liquidity (turnover)" into a two-dimensional quadrant and giving each quadrant a different position weight can beat v6 equal weight on a return-neutral basis. The quadrants are **split dynamically** — on each trigger day, the median market cap and median turnover of that day's qualifying strong stocks each make one cut, giving four quadrants.
 
-**四版係數矩陣**（HH=高市值高流動、HL=高市值低流動、LH=低市值高流動、
-LL=低市值低流動）：
+**Four coefficient matrices** (HH = high cap, high liquidity; HL = high cap, low liquidity; LH = low cap, high liquidity; LL = low cap, low liquidity):
 
-| 版本 | HH | HL | LH | LL | 傾斜方向 |
+| Version | HH | HL | LH | LL | Tilt |
 |---|---|---|---|---|---|
-| A | 2.0 | 1.0 | 1.0 | 0.5 | 加碼高市值高流動、減碼小市值低流動 |
-| B | 0.5 | 1.0 | 1.0 | 2.0 | 反向：加碼小市值低流動 |
-| C | 2.0 | 0.5 | 1.0 | 1.0 | 加碼高市值高流動、減碼高市值低流動 |
-| D | 1.0 | 2.0 | 0.5 | 1.0 | 加碼高市值低流動、減碼低市值高流動 |
+| A | 2.0 | 1.0 | 1.0 | 0.5 | More on high cap / high liquidity, less on small cap / low liquidity |
+| B | 0.5 | 1.0 | 1.0 | 2.0 | Reverse: more on small cap / low liquidity |
+| C | 2.0 | 0.5 | 1.0 | 1.0 | More on high cap / high liquidity, less on high cap / low liquidity |
+| D | 1.0 | 2.0 | 0.5 | 1.0 | More on high cap / low liquidity, less on low cap / high liquidity |
 
-倉位：理論下單金額 = 基準金額 × 象限係數；基準金額經二分校準，使各版**平均下單
-金額對齊 v6 等權**（報酬中性，皆 ≈ 979,848）；實際下單金額 = min(理論, 開盤成交額×10%)。
-基礎條件同現行策略（含轉倉價差修正）。
+Sizing: target order amount = base amount × quadrant coefficient; the base amount is calibrated by bisection so that each version's **average order amount matches v6 equal weight** (return-neutral, all ≈ 979,848); actual order amount = min(target, opening turnover × 10%). Other conditions are the same as the current strategy (including the roll-spread correction).
 
-**四象限事件分布（3,260 筆）：** HH 986（30.2%）、HL 698（21.4%）、
-LH 698（21.4%）、LL 878（26.9%）——四象限樣本量皆充足（HL=LH 為同日兩中位數
-獨立切分的自然對稱結果）。
+**Distribution of events across quadrants (3,260 trades):** HH 986 (30.2%), HL 698 (21.4%), LH 698 (21.4%), LL 878 (26.9%) — all four quadrants have enough samples (HL = LH is the natural symmetry of two independent median cuts on the same day).
 
-**對比表（報酬中性，平均下單金額全部對齊 979,848；交易筆數/勝率四版全同，
-因倉位只改每筆金額）：**
+**Comparison (return-neutral, average order amount all at 979,848; trade count and win rate are identical across versions because sizing only changes each trade's amount):**
 
-| 版本 | 平均下單金額 | 交易筆數 | 總損益 | 最大回撤 | Calmar | 勝率 | 調整後Sharpe |
+| Version | Average order amount | Trades | Total P&L | Max drawdown | Calmar | Win rate | Adjusted Sharpe |
 |---|---|---|---|---|---|---|---|
-| v6現行（等權）| 979,848 | 3,260 | +11,618,236 | -1,733,339 | 6.70 | 59.85% | 0.70 |
-| **版本D** | 979,848 | 3,260 | +12,548,794 | **-1,572,936** | **7.98** | 59.85% | **0.76** |
-| 版本A | 979,848 | 3,260 | +12,031,716 | -1,735,124 | 6.93 | 59.85% | 0.71 |
-| 版本C | 979,848 | 3,260 | +10,695,302 | -1,778,197 | 6.01 | 59.85% | 0.64 |
-| 版本B | 979,848 | 3,260 | +9,720,199 | -1,915,049 | 5.08 | 59.85% | 0.57 |
+| Current v6 (equal weight) | 979,848 | 3,260 | +11,618,236 | -1,733,339 | 6.70 | 59.85% | 0.70 |
+| **Version D** | 979,848 | 3,260 | +12,548,794 | **-1,572,936** | **7.98** | 59.85% | **0.76** |
+| Version A | 979,848 | 3,260 | +12,031,716 | -1,735,124 | 6.93 | 59.85% | 0.71 |
+| Version C | 979,848 | 3,260 | +10,695,302 | -1,778,197 | 6.01 | 59.85% | 0.64 |
+| Version B | 979,848 | 3,260 | +9,720,199 | -1,915,049 | 5.08 | 59.85% | 0.57 |
 
-**結論：** 版本 D（高市值低流動加碼、低市值高流動減碼）Calmar 最高（7.98），但與
-§3.18 相同的問題再次出現——係數矩陣（2.0/1.0/1.0/0.5 的四種排列）是**先看歷史結果
-挑出最優排列**，而非由市場邏輯推導，屬於**數據探勘而非可解釋的規則設計**。市值維度
-的方向（高市值優於低市值）與先前 §3.16、§3.18 的發現一致，但**流動性維度該往哪個
-方向加碼，目前沒有一致且獨立於本次回測的理論支持**。
+**Conclusion:** version D (more on high cap / low liquidity, less on low cap / high liquidity) has the highest Calmar (7.98), but the same problem as §3.18 appears again — the coefficient matrices (four arrangements of 2.0/1.0/1.0/0.5) were **chosen by looking at historical results and picking the best arrangement**, not derived from market logic, which is **data mining rather than an explainable rule**. The direction of the market-cap dimension (high cap better than low cap) matches the earlier findings in §3.16 and §3.18, but **there is currently no consistent theory, independent of this backtest, for which way to tilt on liquidity**.
 
-暫不採用，主策略維持 **v6 等權倉位（固定金額 + 流動性上限）**。
-（驗證腳本：`quadrant_position_sizing.py`）
+Not adopted for now; the main strategy stays on **v6 equal-weight sizing (fixed amount + liquidity cap)**. (Validation script: `quadrant_position_sizing.py`)
 
 ---

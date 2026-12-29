@@ -1,7 +1,7 @@
 # Taiwan Strong-Stock Next-Day Short Strategy (Index Mean Reversion)
 
 ## Summary
-This project studies whether the intraday pattern of TAIEX futures (TX), the TAIEX index and the TPEx (OTC) index predicts how Taiwan's strongest stocks trade the next day, and builds a next-day short strategy from it. After several changes of direction (including dropping a limit-up event definition), the final rule is: **on days when TX and TPEx both open lower and close higher, short small, high-turnover strong stocks the next day**. Over 2015–2026 the strategy is positive in 10 of 12 years, with total P&L 6.70× its maximum drawdown. The project started with three indices; ablation showed TAIEX diluted the signal, so the final rule uses two. The full research process (grid searches, ablations, failed paths and robustness checks) is in [RESEARCH_LOG.md](RESEARCH_LOG.md) (in Chinese).
+This project studies whether the intraday pattern of TAIEX futures (TX), the TAIEX index and the TPEx (OTC) index predicts how Taiwan's strongest stocks trade the next day, and builds a next-day short strategy from it. After several changes of direction (including dropping a limit-up event definition), the final rule is: **on days when TX and TPEx both open lower and close higher, short small, high-turnover strong stocks the next day**. Over 2015–2026 the strategy is positive in 10 of 12 years, with total P&L 6.70× its maximum drawdown. The project started with three indices; ablation showed TAIEX diluted the signal, so the final rule uses two. The full research process (grid searches, ablations, failed paths and robustness checks) is in [RESEARCH_LOG.md](RESEARCH_LOG.md).
 
 ## Final strategy
 

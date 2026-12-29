@@ -1,253 +1,198 @@
-# 台股強勢股隔日放空策略 — 版本演進紀錄
+# Next-day short of strong Taiwan stocks — version history
 
-## 版本對比
+## Version comparison
 
-| 版本 | 停損基準 | 倉位 | Gap濾網 | 總損益 | 調整後Sharpe | 最大回撤 | 逐年為正 |
+| Version | Stop-loss basis | Sizing | Gap filter | Total P&L | Adjusted Sharpe | Max drawdown | Positive years |
 |---|---|---|---|---|---|---|---|
-| v1 原版 | 進場價×1.09 | 固定1張(1000股) | 0%~4% | +127,084 | 1.04 | -10,605 | 11/12年 |
-| v2 固定金額 | 前日收盤×1.09 | 固定10萬 | 0%~4% | +140,303 | 0.70 | -27,631 | 9/12年 |
-| v3 放寬Gap | 前日收盤×1.09 | 固定10萬 | -3%~4% | +208,128 | 0.78 | -38,164 | 8/12年 |
-| v4 開盤量調整 | 前日收盤×1.09 | 開盤量調整(10萬/20日/0.5%) | -3%~4% | +192,442 | 0.76 | -36,530 | 8/12年 |
-| v5 流動性上限 | 前日收盤×1.09 | 流動性上限(100萬/開盤額10%) | -3%~4% | +2,081,974 | 0.78 | -363,581 | 8/12年 |
-| v6 流動性上限 | 前日收盤×1.09 | 流動性上限(100萬/開盤額10%) | -3%~不限 | +12,011,857 | 0.72 | -1,733,339 | 11/12年 |
-| v7 最終版 | 前日收盤×1.09 | 流動性上限(100萬/開盤額10%，退回v6等權) | -3%~不限 | +11,618,236 | 0.70 | -1,733,339 | 11/12年 |
+| v1 original | entry price ×1.09 | fixed 1 lot (1,000 shares) | 0%–4% | +127,084 | 1.04 | -10,605 | 11/12 |
+| v2 fixed amount | previous close ×1.09 | fixed NT$100k | 0%–4% | +140,303 | 0.70 | -27,631 | 9/12 |
+| v3 wider gap | previous close ×1.09 | fixed NT$100k | -3%–4% | +208,128 | 0.78 | -38,164 | 8/12 |
+| v4 opening-volume sizing | previous close ×1.09 | opening-volume adjusted (NT$100k / 20 days / 0.5%) | -3%–4% | +192,442 | 0.76 | -36,530 | 8/12 |
+| v5 liquidity cap | previous close ×1.09 | liquidity cap (NT$1M / 10% of opening turnover) | -3%–4% | +2,081,974 | 0.78 | -363,581 | 8/12 |
+| v6 liquidity cap | previous close ×1.09 | liquidity cap (NT$1M / 10% of opening turnover) | -3%–no limit | +12,011,857 | 0.72 | -1,733,339 | 11/12 |
+| v7 final | previous close ×1.09 | liquidity cap (NT$1M / 10% of opening turnover; back to v6 equal weight) | -3%–no limit | +11,618,236 | 0.70 | -1,733,339 | 10/12 |
 
-<sub>v5→v6 另同步調整了濾網（漲幅門檻 8%→5%、市值上限 100億→200億、周轉率 0.5%→1%）
-與指數訊號（三指數 → TX AND TPEx）。v6→v7 原改為連續函數市值分級倉位，
-但**經 review 後移除、倉位退回 v6 等權**（見下方 v6→v7 說明）。
-v7 另**正式採用「即時轉倉價差修正」的 TX 近月序列**（見下方「轉倉價差修正」節），
-移除轉倉跳空誤判後 3,327→3,260 筆、Calmar 6.93→6.70。
-表格欄位未含濾網/指數/轉倉修正，詳見下方各版本說明。</sub>
+<sub>v5→v6 also changed the filters (gain threshold 8%→5%, market-cap cap NT$10B→NT$20B, turnover 0.5%→1%) and the index signal (three indices → TX AND TPEx). v6→v7 first switched to continuous market-cap sizing, but **after review that was removed and sizing went back to v6 equal weight** (see v6→v7 below). v7 also **formally adopts the TX near-month series with the real-time roll-spread correction** (see "Roll-spread correction" below); removing roll-gap misclassifications takes trades from 3,327 to 3,260 and Calmar from 6.93 to 6.70, and turns 2020 slightly negative (10 of 12 years positive). The table does not list filters, index set or the roll correction; see each version's notes.</sub>
 
-## 各版本改動理由
+## Reasons for each change
 
-### v1 → v2：停損基準改為前日收盤 + 固定金額
-**改動：**
-- 停損從「進場價×1.09」改成「前日收盤×1.09」
-- 倉位從「固定1張」改成「固定10萬元」
+### v1 → v2: stop based on the previous close + fixed amount
+**Changes:**
+- Stop changed from "entry price ×1.09" to "previous close ×1.09"
+- Sizing changed from "fixed 1 lot" to "fixed NT$100k"
 
-**理由：**
-- 固定1張對不同股價的股票，風險敞口差異極大
-  （股價100元=10萬，股價20元=2萬，相差5倍）
-- 固定金額才能確保每筆交易的風險敞口一致，是業界標準做法
-- 停損基準改前日收盤，是因為原本「進場價×1.09」會受開盤Gap影響，
-  前日收盤×1.09 是更一致、更有意義的風險基準
+**Reasons:**
+- A fixed lot gives very different exposure for stocks at different prices (a NT$100 stock = NT$100k, a NT$20 stock = NT$20k, a 5× difference)
+- A fixed amount keeps exposure per trade consistent, which is standard practice
+- The stop basis moved to the previous close because "entry price ×1.09" depends on the opening gap; previous close ×1.09 is a more consistent and meaningful risk reference
 
-**代價：** Sharpe 從 1.04 降至 0.70，回撤從 -10,605 擴大至 -27,631
+**Cost:** Sharpe fell from 1.04 to 0.70 and drawdown widened from -10,605 to -27,631
 
-### v2 → v3：Gap濾網放寬至 -3%~4%
-**改動：**
-- Gap下限從 0% 放寬至 -3%（納入低開事件）
+### v2 → v3: gap filter widened to -3%–4%
+**Change:**
+- Gap floor lowered from 0% to -3% (gap-down events included)
 
-**理由：**
-- 改用前日收盤停損後，低開的單不再因停損太緊而被洗掉
-- Gap range grid 顯示 -3%~4% 在新停損基準下 Sharpe 最高（0.78）
-- 低開（隔日繼續弱）在前日收盤停損下，反而是好的放空訊號
+**Reasons:**
+- With the previous-close stop, gap-down trades are no longer shaken out by a stop that is too tight
+- The gap range grid shows -3%–4% has the highest Sharpe (0.78) under the new stop basis
+- Under the previous-close stop, a gap down (continued weakness the next day) is actually a good short signal
 
-**注意：** 這個結論跟 v1 的「0%~4% 最佳」相反，
-因為停損基準不同導致的結果反轉，不是矛盾。
+**Note:** this conclusion is the opposite of v1's "0%–4% is best"; the reversal comes from the different stop basis, not a contradiction.
 
-### v3 → v4：改用開盤量調整倉位
-**改動：**
-- 倉位從「固定10萬」改成「開盤量調整倉位」
-- 公式：下單金額 = 10萬 × min(1, 當日開盤量/前20日均量)
-- 另加流動性上限：不超過開盤成交額的0.5%
+### v3 → v4: opening-volume adjusted sizing
+**Changes:**
+- Sizing changed from "fixed NT$100k" to "opening-volume adjusted"
+- Formula: order amount = NT$100k × min(1, today's opening volume / 20-day average volume)
+- Plus a liquidity cap: no more than 0.5% of opening turnover
 
-**理由：**
-- 固定金額不考慮流動性，小型股可能下單量超過市場承受能力
-- 開盤量調整可以：
-  a. 在流動性好的日子下足額
-  b. 在流動性差的日子自動縮小部位，降低衝擊成本
-- Grid search 顯示均量天數 N=20日 最穩定（Sharpe 不受基準金額影響）
+**Reasons:**
+- A fixed amount ignores liquidity; for small caps the order can exceed what the market can absorb
+- Opening-volume adjustment can:
+  a. trade full size on liquid days
+  b. shrink the position automatically on illiquid days, reducing impact cost
+- The grid search shows N = 20 days is the most stable (Sharpe does not depend on the base amount)
 
-**總損益從 +208k 微降至 +192k，但倉位管理更合理**
+**Total P&L dipped slightly from +208k to +192k, but sizing is more sensible**
 
-### v4 → v5：基準金額改100萬 + 改用「開盤成交額10%」流動性上限
-**改動：**
-- 基準金額從 10萬 改成 100萬
-- 移除均量調整（前N日均量），改用「開盤成交額 × 10%」作為流動性上限
-- 公式：下單金額 = min(100萬, 當日開盤量 × 開盤價 × 10%)
+### v4 → v5: base amount NT$1M + liquidity cap at 10% of opening turnover
+**Changes:**
+- Base amount raised from NT$100k to NT$1M
+- Volume adjustment (N-day average volume) removed; replaced by a liquidity cap of "opening turnover × 10%"
+- Formula: order amount = min(NT$1M, today's opening volume × open price × 10%)
 
-**理由：**
-- 100萬才是實際可交易的合理規模（10萬對機構/認真交易者過小）
-- 開盤量 10% 是業界常用的「可塞量」估算，直接以當日成交額設上限，
-  比「前N日均量比值」更直觀、也不需回看歷史均量
-- 均量調整的效果本質上只是縮放（見 v4 grid：Sharpe 幾乎只由 N 決定），
-  改用單純的流動性上限後邏輯更簡潔且風險敞口一致
+**Reasons:**
+- NT$1M is a realistic tradable size (NT$100k is too small for an institution or a serious trader)
+- 10% of opening volume is a common estimate of how much can be absorbed; capping directly by today's turnover is more intuitive than an "N-day average volume ratio" and needs no look-back
+- The volume adjustment was essentially just scaling (in the v4 grid, Sharpe depends almost only on N); a plain liquidity cap is simpler and keeps exposure consistent
 
-**總損益放大約10倍（基準金額×10），調整後 Sharpe 反而微升（0.76→0.78）**
+**Total P&L grew about 10× (base amount ×10) and adjusted Sharpe rose slightly (0.76→0.78)**
 
-### v5 → v6：移除 TAIEX，指數訊號改為 TX AND TPEx
-**改動（主要）：**
-- SIGNAL_COMBO 從三指數（TX + TAIEX + TPEx）改成兩指數（**TX + TPEx**）
+### v5 → v6: TAIEX removed; index signal becomes TX AND TPEx
+**Main change:**
+- SIGNAL_COMBO changed from three indices (TX + TAIEX + TPEx) to two (**TX + TPEx**)
 
-**改動（同期一併調整的濾網，經 filter_grid 探索後定案）：**
-- 漲幅門檻 8% → 5%、市值上限 100億 → 200億、周轉率 0.5% → 1%
-- Gap 濾網 -3%~4% → **-3%~不限**（不設上限；經 gap_analysis 複測後放寬）
+**Filters adjusted at the same time (settled after the filter_grid exploration):**
+- Gain threshold 8% → 5%, market-cap cap NT$10B → NT$20B, turnover 0.5% → 1%
+- Gap filter -3%–4% → **-3%–no limit** (no cap; widened after re-testing with gap_analysis)
 
-**理由：**
-- `index_ablation.py` 對 8 種指數組合實測（固定其餘濾網）顯示：
-  TAIEX 與 TX 高度相關（同為大盤），**加入 TAIEX 反而稀釋樣本、降低 Calmar**——
-  TX AND TPEx 的 Calmar（6.93）> 三指數（6.44），且交易數多約 47%（3327 vs 2267）、
-  總損益更高（+1,201萬 vs +955萬）。
-- 「不用指數」則大虧（-2,658萬、Calmar -0.58），證明指數開低走高訊號才是核心 edge。
+**Reasons:**
+- `index_ablation.py` tested 8 index combinations (other filters fixed): TAIEX is highly correlated with TX (both are the broad market), and **adding TAIEX dilutes the sample and lowers Calmar** — TX AND TPEx has Calmar 6.93 vs 6.44 for three indices, about 47% more trades (3,327 vs 2,267) and higher total P&L (+NT$12.01M vs +NT$9.55M).
+- "No index filter" loses heavily (-NT$26.58M, Calmar -0.58), showing that the index "open lower, close higher" signal is the core edge.
 
-**8 種指數組合對比（固定：漲幅5-9.5% × 市值≤200億 × 周轉≥1% × Gap -3%~不限；
-倉位/停損/成本同 v6；見 output/index_ablation.png）：**
+**8 index combinations (fixed: gain 5–9.5% × market cap ≤ NT$20B × turnover ≥ 1% × gap -3%–no limit; sizing / stop / costs as v6; see output/index_ablation.png):**
 
-| 組合 | 交易筆數 | 觸發天數 | 總損益 | 最大回撤 | Calmar | 勝率 | 調整後Sharpe | 均比損益 |
+| Combination | Trades | Trigger days | Total P&L | Max drawdown | Calmar | Win rate | Adjusted Sharpe | P&L per trade |
 |---|---|---|---|---|---|---|---|---|
-| 不用指數 | 46,518 | 2,758 | -26,576,008 | -45,443,035 | -0.58 | 55.06% | -0.49 | -571 |
-| 只用 TX | 10,248 | 608 | +23,852,753 | -4,896,689 | 4.87 | 59.04% | 0.98 | 2,328 |
-| 只用 TAIEX | 8,366 | 465 | +16,693,031 | -5,069,717 | 3.29 | 58.55% | 0.72 | 1,995 |
-| 只用 TPEx | 4,835 | 311 | +11,565,742 | -2,980,413 | 3.88 | 58.10% | 0.60 | 2,392 |
+| No index filter | 46,518 | 2,758 | -26,576,008 | -45,443,035 | -0.58 | 55.06% | -0.49 | -571 |
+| Only TX | 10,248 | 608 | +23,852,753 | -4,896,689 | 4.87 | 59.04% | 0.98 | 2,328 |
+| Only TAIEX | 8,366 | 465 | +16,693,031 | -5,069,717 | 3.29 | 58.55% | 0.72 | 1,995 |
+| Only TPEx | 4,835 | 311 | +11,565,742 | -2,980,413 | 3.88 | 58.10% | 0.60 | 2,392 |
 | TX AND TAIEX | 5,686 | 312 | +16,174,953 | -3,792,264 | 4.27 | 59.41% | 0.81 | 2,845 |
-| **TX AND TPEx（v6 採用）** | 3,327 | 208 | +12,011,857 | -1,733,339 | **6.93** | 59.84% | 0.72 | 3,610 |
+| **TX AND TPEx (adopted in v6)** | 3,327 | 208 | +12,011,857 | -1,733,339 | **6.93** | 59.84% | 0.72 | 3,610 |
 | TAIEX AND TPEx | 2,649 | 153 | +8,538,295 | -2,345,817 | 3.64 | 59.15% | 0.52 | 3,223 |
-| TX AND TAIEX AND TPEx（原三指數）| 2,267 | 130 | +9,554,408 | -1,483,763 | 6.44 | 60.26% | 0.62 | 4,215 |
+| TX AND TAIEX AND TPEx (original three indices) | 2,267 | 130 | +9,554,408 | -1,483,763 | 6.44 | 60.26% | 0.62 | 4,215 |
 
-**v6 最終績效：交易 3,327 筆、觸發 208 天、總損益 +12,011,857、勝率 59.84%、
-Calmar 6.93、調整後 Sharpe 0.72、最大回撤 -1,733,339、逐年為正 11/12。**
+**v6 final results: 3,327 trades, 208 trigger days, total P&L +12,011,857, win rate 59.84%, Calmar 6.93, adjusted Sharpe 0.72, max drawdown -1,733,339, positive in 11 of 12 years.**
 
-### v6 → v7：倉位改為連續函數市值分級（完整倉位探索）
+### v6 → v7: sizing changed to continuous market-cap tiers (full sizing exploration)
 
-> **⚠ 已移除（不採用）：** 倉位管理（市值連續函數分級）經學長 review 後，
-> 認為公式邏輯性不足（校準常數依賴歷史資料反推，非市場機制推導），予以移除，
-> 倉位管理退回 v6 等權方式。相關探索過程（ATR 測試、市值分級 grid search）
-> 仍保留記錄於下方與 README §3.18 供參考，但不作為採用方案。
-> 現行 v7 倉位＝ v6 等權（固定金額 100萬 + 開盤成交額 10% 流動性上限），
-> 績效同 v6（Calmar 6.93、總損益 +12,011,857、Sharpe 0.72、回撤 -1,733,339）。
+> **⚠ Removed (not adopted):** after review by my senior, the market-cap continuous sizing formula was judged to lack a sound rationale (its calibration constant was back-solved from historical data rather than derived from a market mechanism), so it was removed and sizing went back to v6 equal weight. The exploration (ATR tests, market-cap grid searches) is still recorded below and in RESEARCH_LOG §3.18 for reference, but it is not the adopted scheme. Current v7 sizing = v6 equal weight (fixed NT$1M + liquidity cap of 10% of opening turnover); before the roll correction, results are the same as v6 (Calmar 6.93, total P&L +12,011,857, Sharpe 0.72, drawdown -1,733,339).
 
-**（以下為原始探索記錄，保留供參考）**
+**(Original exploration record below, kept for reference)**
 
-**改動：** 倉位從「固定金額等權」改為「連續函數市值分級」。
-下單金額與市值成正比、封頂 2 倍、下限 0.3 倍：
+**Change:** sizing from "fixed-amount equal weight" to "continuous market-cap tiers". Order size is proportional to market cap, capped at 2× and floored at 0.3×:
 
 ```
-倍數 = min(2.0, max(0.3, 市值(億) / 100))
-下單金額 = min(100萬 × 1.536 × 倍數, 當日開盤成交額 × 10%)
+multiple = min(2.0, max(0.3, market_cap(NT$100M) / 100))
+order amount = min(NT$1M × 1.536 × multiple, today's opening turnover × 10%)
 ```
 
-**完整倉位探索過程（皆在同一批交易、報酬中性下比較，隔離「聰明分配」與「降槓桿」）：**
+**Full sizing exploration (all compared on the same set of trades, return-neutral, to separate "smart allocation" from "lower leverage"):**
 
-| 倉位方法 | Calmar | 判定 |
+| Sizing method | Calmar | Verdict |
 |---|---|---|
-| ATR 波動度・反向（高波動大部位）| 2.55 | ❌ 最差 |
-| ATR 波動度・正向（低波動大部位）| 4.87 | ❌ |
-| v6 等權（固定金額）| 6.93 | 基準 |
-| 市值三段式 grid（C：0.6/1.1/1.7）| 7.86 | ✅ 有效但參數多 |
-| **市值連續函數（∝市值,封頂2/下限0.3）** | **8.91** | ✅ **最優且最簡潔** |
+| ATR volatility, reverse (bigger size for high volatility) | 2.55 | ❌ worst |
+| ATR volatility, normal (bigger size for low volatility) | 4.87 | ❌ |
+| v6 equal weight (fixed amount) | 6.93 | baseline |
+| Three-tier market-cap grid (C: 0.6/1.1/1.7) | 7.86 | ✅ works but many parameters |
+| **Continuous market-cap function (∝ market cap, cap 2 / floor 0.3)** | **8.91** | ✅ **best and simplest** |
 
-- **ATR 波動度失敗**：正向 Calmar 4.87、反向 2.55，兩個方向都劣於等權——
-  股票波動度不是有效的倉位訊號（診斷：反向雖總損益略高，但單一高波動極端股
-  造成回撤爆炸）。已放棄，程式移至 `archive/`。
-- **市值分級有效**：逐市值組分析（等權下）顯示大型股品質系統性更高
-  （Calmar 大 5.99 > 中 5.37 > 小 3.95）；三段式 grid 搜出 C 版 Calmar 7.86。
-- **連續函數最優**：`下單金額 ∝ 市值` 比三段式更細緻（不把組內股票視為相同）、
-  參數更少、更可解釋，Calmar 達 **8.91**（v6 +29%），總損益、回撤、Sharpe 全面更優。
-- **穩健性檢驗**：對封頂 {1.5~2.5} × 下限 {0.2~0.5} 共 20 組 clip 參數掃描
-  （各組重新校準報酬中性），合理範圍（封頂1.75~2.25、下限0.2~0.4）Calmar
-  維持 **8.7~8.9 平頂、無劇烈跳動**，證明非過擬合。
-- **封頂 2.0 是自然邊界**：因市值上限 200億 → 市值/100億 最大就是 2.0，
-  封頂 ≥2.0 完全不 binding，非自由調參。
+- **ATR volatility failed:** normal Calmar 4.87, reverse 2.55; both directions are worse than equal weight — stock volatility is not a useful sizing signal (diagnosis: the reverse version had slightly higher total P&L, but single extreme high-volatility stocks blew up the drawdown). Dropped; code moved to `archive/`.
+- **Market-cap tiers worked:** a per-market-cap-group analysis (under equal weight) shows systematically better quality for large caps (Calmar large 5.99 > mid 5.37 > small 3.95); the three-tier grid found version C with Calmar 7.86.
+- **The continuous function was best:** `order amount ∝ market cap` is finer than three tiers (stocks within a tier are not treated as identical), has fewer parameters and is easier to explain; Calmar reached **8.91** (+29% vs v6), with better total P&L, drawdown and Sharpe.
+- **Robustness check:** a scan of 20 clip settings, cap {1.5–2.5} × floor {0.2–0.5} (each recalibrated to be return-neutral), keeps Calmar on a **flat 8.7–8.9 plateau with no sharp jumps** in the reasonable range (cap 1.75–2.25, floor 0.2–0.4), showing it is not overfit.
+- **Cap 2.0 is a natural boundary:** with the NT$20B market-cap cap, market cap / NT$10B is at most 2.0, so any cap ≥ 2.0 never binds; it is not a free parameter.
 
-（原連續函數版探索績效：交易 3,327 筆、總損益 +14,091,138、Calmar 8.91、
-Sharpe 0.79、回撤 -1,580,984——**此為未採用之探索結果，非現行 v7 績效**。）
+(Results of the original continuous-function exploration: 3,327 trades, total P&L +14,091,138, Calmar 8.91, Sharpe 0.79, drawdown -1,580,984 — **this is an unadopted exploration result, not current v7 performance**.)
 
-**現行 v7 最終績效（倉位＝v6 等權 + 即時轉倉價差修正）：交易 3,260 筆、
-觸發 203 天、總損益 +11,618,236、勝率 59.85%、Calmar 6.70、調整後 Sharpe 0.70、
-最大回撤 -1,733,339、逐年為正 11/12。**
-（未做轉倉修正時為 3,327 筆 / +12,011,857 / Calmar 6.93；差異來自移除轉倉
-跳空誤判訊號，見下方「轉倉價差修正」節。）
+**Current v7 final results (sizing = v6 equal weight + real-time roll-spread correction): 3,260 trades, 203 trigger days, total P&L +11,618,236, win rate 59.85%, Calmar 6.70, adjusted Sharpe 0.70, max drawdown -1,733,339, positive in 10 of 12 years.**
+(Without the roll correction: 3,327 trades / +12,011,857 / Calmar 6.93 / 11 of 12 years positive; the difference comes from removing roll-gap misclassified signals, see "Roll-spread correction" below.)
 
 ---
 
-## 可選加強項目：跌停鎖利機制（未納入主策略）
+## Optional enhancement: lock in profit at limit-down (not in the main strategy)
 
-**發現：** 放空部位若觸及跌停，提前以跌停價回補比續抱到收盤
-平均多賺 8,235 元/筆（64 筆案例，總計 +52.7 萬）。
+**Finding:** when a short position hits limit-down, covering early at the limit-down price earns on average NT$8,235 more per trade than holding to the close (64 cases, +NT$527k in total).
 
-**理由：** 個股觸及跌停後盤中/收盤價通常會從最低點反彈，
-在跌停鎖死當下買進回補，等於買在當日最低點。
+**Reason:** after a stock touches limit-down, the intraday/closing price usually rebounds from the low; covering while it is locked at limit-down is buying at the day's low.
 
-**績效影響（若採用）：**
-Calmar 8.91 → 9.40（+5.5%）、Sharpe 0.79 → 0.81。
+**Effect if adopted:** Calmar 8.91 → 9.40 (+5.5%), Sharpe 0.79 → 0.81.
 
-**未納入主策略的原因：**
-此機制假設跌停鎖死時買方能以跌停價成交，但實務上仍需視委買排隊與
-成交量而定，不保證全數成交。觸發率僅 1.9%（64/3,327 筆），
-屬邊際優化而非核心 edge。
+**Why it is not in the main strategy:** the mechanism assumes the buyer can fill at the limit-down price while it is locked, but in practice that depends on the bid queue and volume, and a full fill is not guaranteed. It triggers on only 1.9% of trades (64/3,327) and is a marginal optimization rather than a core edge.
 
-建議實務執行時可酌情採用，但不計入回測主要績效數字。
-（驗證腳本：`stop_at_limitdown.py`）
+It may be used at discretion in live trading, but it is not included in the main backtest results. (Validation script: `stop_at_limitdown.py`)
 
 ---
 
-## 轉倉價差修正：改用「即時修正」取代 Panama back-adjust（已正式採用）
+## Roll-spread correction: real-time correction replaces Panama back-adjustment (adopted)
 
-> **✅ 已採用：** `main_final.py` 的 `get_index_frames` 現以
-> `get_tx_data_roll_adjusted`（含 fallback）載入 TX 近月序列，為現行 v7 正式設定。
+> **✅ Adopted:** `get_index_frames` in `main_final.py` now loads the TX near-month series with `get_tx_data_roll_adjusted` (with fallback); this is the current v7 setting.
 
-TX 近月序列在轉倉日會從舊合約跳到新合約，兩者因遠近月基差存在價位落差，
-污染了「當日 open vs 前日 close」的開高/開低判定（影響 TX 開低走高 訊號）。
+On a roll day the TX near-month series jumps from the old contract to the new one, and the basis between them creates a price gap that contaminates the "today's open vs yesterday's close" open-higher / open-lower classification (affecting the TX "open lower, close higher" signal).
 
-**改動：** 原以 **Panama back-adjust（事後整段回補）** 修正——需要完整歷史序列、
-對轉倉日之後各段累積平移。此法**無法直接套用於實單環境**（實單當下沒有未來資料）。
-改為 **即時轉倉價差修正**（`data_loader.get_tx_data_roll_adjusted`）：
+**Change:** the original fix was a **Panama back-adjustment** (adjusting after the fact), which needs the full history and shifts every segment after each roll. It **cannot be used directly in live trading** (live trading has no future data). It was replaced by a **real-time roll-spread correction** (`data_loader.get_tx_data_roll_adjusted`):
 
-- 逐日檢查近月 contract_date 是否較前一日改變（＝當日轉倉）。
-- 轉倉日 t 取舊/新合約在**最近一個同時有報價的重疊日** basis（從 t 往前找，
-  basis ≤ t）的收盤，`價差 = 新合約收盤(basis) - 舊合約收盤(basis)`
-  （**只用當天以前資料、不需未來資訊**）。
-- `調整後 open(t) = 原始 open(t) - 價差`；close 不調整。
-- 唯有往前完全找不到任何重疊日（極端情況）→ 保留原始 open 並印出警告。
+- Check each day whether the near-month contract_date differs from the previous day (= a roll day).
+- On roll day t, take the closes of the old and new contracts on **the most recent overlap day where both have prices** (searching back from t, basis ≤ t): `spread = new contract close(basis) − old contract close(basis)` (**only data available up to that day, no future information**).
+- `adjusted open(t) = raw open(t) − spread`; close is not adjusted.
+- Only if no overlap day can be found at all (extreme case) is the raw open kept, with a warning printed.
 
-**原因：** Panama back-adjust 需完整歷史序列做事後調整，回測可行但實單不可行；
-即時修正法只用**當日可得資訊**逐日呼叫，確保**回測邏輯與未來實單下單邏輯完全一致**。
+**Why:** Panama back-adjustment needs the full history to adjust after the fact — feasible in a backtest but not live; the real-time correction uses only **information available that day**, so **backtest logic matches future live order logic exactly**.
 
-**fallback 機制（提高覆蓋率）：** TX 近月量能常在結算日「後一日」才跳轉，屆時舊
-合約已下市，t 當天取不到重疊。初版僅用「t 當天重疊」→ 只有 **48/137** 個轉倉日
-能修正、其餘 89 個保留原始 open。改良後 fallback 改用**最近一個可得的重疊日**
-（一般為結算日 t-1）的價差：basis 仍 ≤ t、只用當天以前已存在資料、不依賴未來
-資訊，覆蓋率提升至 **137/137**（當天重疊 48 + 最近重疊日 fallback 89 + 找不到 0）。
+**Fallback (higher coverage):** TX near-month volume often rolls only on the day *after* settlement, when the old contract has already expired and there is no overlap on day t. The first version used only "overlap on day t", so only **48 of 137** roll days were corrected and the other 89 kept the raw open. The improved fallback uses the spread from **the most recent available overlap day** (usually settlement day t-1): the basis is still ≤ t, only already-existing data is used and nothing depends on the future. Coverage rises to **137/137** (48 same-day overlap + 89 most-recent-overlap fallback + 0 not found).
 
-**對策略影響（v6 等權，2015–2026）：**
+**Effect on the strategy (v6 equal weight, 2015–2026):**
 
-| 版本 | 交易筆數 | 總損益 | Calmar |
+| Version | Trades | Total P&L | Calmar |
 |---|---|---|---|
-| 現行版（未修正）| 3,327 | +12,011,857 | 6.93 |
-| 即時修正（僅當天重疊，48/137）| 3,327 | +12,011,857 | 6.93 |
-| **即時修正（含最近重疊日 fallback，137/137）** | 3,260 | +11,618,236 | 6.70 |
+| Current (uncorrected) | 3,327 | +12,011,857 | 6.93 |
+| Real-time correction (same-day overlap only, 48/137) | 3,327 | +12,011,857 | 6.93 |
+| **Real-time correction (with most-recent-overlap fallback, 137/137)** | 3,260 | +11,618,236 | 6.70 |
 
-僅當天重疊版翻轉的轉倉日與 TPEx 訊號無交集，故績效不變；納入 fallback 完整修正
-137 個轉倉日後，TX 開低走高 610 → 587 天，其中部分翻轉日落在 TPEx 訊號日上，
-使交易 -67 筆、總損益 -39.4 萬、Calmar 6.93 → 6.70。此為**更貼近實單、邏輯正確
-的結果**（移除了轉倉跳空造成的誤判訊號），非績效退步的參數調整，**已納入現行 v7**。
-（驗證腳本：`rollover_realtime_check.py`；Panama 版探索見 `rollover_spread_check.py`）
+The roll days flipped by the same-day-overlap version do not coincide with TPEx signal days, so results are unchanged; with the fallback correcting all 137 roll days, TX "open lower, close higher" days go from 610 to 587, some of the flipped days fall on TPEx signal days, and trades drop by 67, total P&L by NT$394k, and Calmar from 6.93 to 6.70. This is **a result closer to live trading and logically correct** (misclassified signals from roll gaps are removed), not a parameter change that worsened performance, and **it is part of current v7**. (Validation script: `rollover_realtime_check.py`; Panama exploration in `rollover_spread_check.py`)
 
 ---
 
-## v5 時期：兩個執行管道分開比較（歷史，v6 已改回單一管道）
+## v5 era: two execution channels compared separately (historical; v6 went back to a single channel)
 
-| 指標 | 可現股當沖賣（主要） | 可資券沖（次要） |
+| Metric | Day-trade sell allowed (main) | Margin/short day trade (secondary) |
 |---|---|---|
-| 交易筆數 | 286 | 231 |
-| 觸發天數 | 105 | 98 |
-| 總損益 | +2,081,974 | +1,944,235 |
-| 勝率 | 61.54% | 61.90% |
-| 逐筆年化Sharpe | 2.95 | 3.52 |
-| 調整後Sharpe | 0.78 | 0.85 |
-| 最大回撤 | -363,581 | -274,239 |
-| 逐年為正 | 8/12年 | 9/12年 |
+| Trades | 286 | 231 |
+| Trigger days | 105 | 98 |
+| Total P&L | +2,081,974 | +1,944,235 |
+| Win rate | 61.54% | 61.90% |
+| Per-trade annualized Sharpe | 2.95 | 3.52 |
+| Adjusted Sharpe | 0.78 | 0.85 |
+| Max drawdown | -363,581 | -274,239 |
+| Positive years | 8/12 | 9/12 |
 
-**結論：可資券沖子集表現略優（Sharpe 0.85 vs 0.78，回撤更小），
-約占全體事件的80%，是優先執行的管道。**
+**Conclusion: the margin/short day-trade subset performs slightly better (Sharpe 0.85 vs 0.78, smaller drawdown), covers about 80% of all events, and is the preferred execution channel.**
 
 ---
 
-## 已知限制與後續待辦
+## Known limitations and to-dos
 
-1. 借券成本未納入回測（借券費可能侵蝕部分獲利）
-2. 分點主力集中度資料僅2022年後，樣本不足
-3. 未做嚴謹 In-sample/Out-of-sample 切分
-4. 倉位計算使用「當日開盤量」，實務上需在開盤後才能確認
+1. Borrow costs are not included in the backtest (borrow fees may eat into some of the profit)
+2. Main-broker concentration data exists only from 2022, so the sample is small
+3. No rigorous in-sample / out-of-sample split
+4. Sizing uses "today's opening volume", which in practice is only known after the open
