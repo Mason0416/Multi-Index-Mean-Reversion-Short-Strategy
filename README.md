@@ -1,113 +1,95 @@
-# 台股強勢股隔日放空策略
+# Taiwan Strong-Stock Next-Day Short Strategy (Index Mean Reversion)
 
-## 研究摘要
-本研究在學長指導下，探討台指期（TX）、加權指數（TAIEX）、櫃買指數（TPEx）的
-日內走勢型態對台股強勢股隔日表現的預測力，並據此設計隔日放空策略。研究歷經多次
-方向調整（曾放棄「漲停股」事件定義），最終發現「**TX AND TPEx 同步開低走高 +
-小型高周轉強勢股**」具有穩定的隔日均值回歸特性。策略在 2015–2026 全期通過驗證，
-Calmar 6.70、逐年 10/12 年為正。完整研究過程（所有 grid search、消融分析、
-失敗案例與穩健性驗證）見 [RESEARCH_LOG.md](RESEARCH_LOG.md)。
+## Summary
+This project studies whether the intraday pattern of TAIEX futures (TX), the TAIEX index and the TPEx (OTC) index predicts how Taiwan's strongest stocks trade the next day, and builds a next-day short strategy from it. After several changes of direction (including dropping a limit-up event definition), the final rule is: **on days when TX and TPEx both open lower and close higher, short small, high-turnover strong stocks the next day**. Over 2015–2026 the strategy is positive in 10 of 12 years, with total P&L 6.70× its maximum drawdown. The project started with three indices; ablation showed TAIEX diluted the signal, so the final rule uses two. The full research process (grid searches, ablations, failed paths and robustness checks) is in [RESEARCH_LOG.md](RESEARCH_LOG.md) (in Chinese).
 
-## 最終策略
+## Final strategy
 
-### 訊號
-TX AND TPEx 開低走高（TPEx 觀察時間 09:07:00，已做即時轉倉價差修正）
-**邏輯：** 兩指數同步確認大盤情緒（開低後翻紅），代表市場情緒由弱轉強，
-隔日追高買盤可能減弱。
-詳見 RESEARCH_LOG.md §3.14（指數消融分析，TAIEX 證實為稀釋因子）
+### Signal
+TX **and** TPEx both "open lower, close higher" on day T. TPEx is read at 09:07:00; TX near-month data is corrected for roll gaps in real time.
+**Logic:** when both indices turn from a weak open to a higher close, sentiment has flipped from weak to strong, and the chasing demand behind the day's strongest stocks is likely to fade the next day.
+See RESEARCH_LOG.md §3.14 (index ablation; TAIEX shown to dilute the signal).
 
-### 標的篩選
-- **漲幅 5%~9.5%（排除漲停）**
-  **邏輯：** 漲停是強制停板，不代表真實供需；9.5% 以上排除避免鎖死無法交易的
-  極端案例。
-  詳見 RESEARCH_LOG.md §3.15（濾網消融，此為最關鍵濾網）
+### Stock selection
+- **Day-T gain 5%–9.5% (limit-ups excluded)**
+  **Logic:** a limit-up is a forced price stop, not true supply and demand; excluding gains above 9.5% avoids locked stocks that cannot be traded.
+  See RESEARCH_LOG.md §3.15 (filter ablation: this is the most important filter).
 
-- **市值 ≤200 億**
-  **邏輯：** 市值為流動性的 proxy，過小市值股票容易有極端波動與衝擊成本；
-  同時控制回撤幅度。
-  詳見 RESEARCH_LOG.md §3.16（市值×周轉率完整交叉 grid）
+- **Market cap ≤ NT$20B**
+  **Logic:** market cap proxies liquidity; very small stocks have extreme moves and impact costs. The cap also limits drawdown.
+  See RESEARCH_LOG.md §3.16 (full market-cap × turnover grid).
 
-- **周轉率 ≥1%**
-  **邏輯：** 高周轉率代表當日有實際換手發生，隔日反轉的動能來自真實籌碼移動
-  而非單純掛牌無量；低周轉股票是策略中確認的淨輸家來源。
-  詳見 RESEARCH_LOG.md §3.5、§3.16
+- **Turnover ≥ 1%**
+  **Logic:** high turnover means real changes of hands that day, so the next-day reversal comes from real flows; low-turnover stocks are the strategy's confirmed net losers.
+  See RESEARCH_LOG.md §3.5 and §3.16.
 
-- **Gap -3%~不限**
-  **邏輯：** 排除隔日開盤已重挫超過 3% 的極端下跌，避免追空已過度反應的標的；
-  上限不設限是因為 Gap 濾網的邊際貢獻經驗證後相對較小。
-  詳見 RESEARCH_LOG.md §3.12
+- **Next-day opening gap ≥ −3%**
+  **Logic:** skip stocks that already open down more than 3%, which have over-reacted; no upper bound, since the gap filter's marginal value proved small.
+  See RESEARCH_LOG.md §3.12.
 
-### 執行規則
-- **進場：** 隔日開盤放空
-- **出場：** 隔日收盤回補（或觸及停損提前出場）
-- **停損：前日收盤 × 1.09**
-  **邏輯：** 以前日收盤為基準而非進場價，避免緊停損在盤中反彈時洗掉本應獲利的部位。
-  詳見 RESEARCH_LOG.md §3.10
-- **倉位：固定金額 100 萬 + 開盤成交額 10% 流動性上限**
-  **邏輯：** 等權配置，不對任何波動度或市值因子押注；曾測試 ATR 波動度加權與市值
-  連續函數加權，前者驗證無效、後者因校準邏輯不夠嚴謹予以捨棄。
-  詳見 RESEARCH_LOG.md §3.18
-- **可現股當沖賣**（優先選有融券額度標的）
-  詳見 RESEARCH_LOG.md §3.7
-- **TX 資料已做即時轉倉價差修正**（實單相容）
-  詳見 RESEARCH_LOG.md §3.19
-- **成本：** 滑價單邊 0.15%；手續費單邊 0.001425×0.6 折 + 當沖證交稅 0.003×0.2 折
+### Execution
+- **Entry:** short at the T+1 open.
+- **Exit:** cover at the T+1 close, or earlier at the stop.
+- **Stop:** previous close × 1.09.
+  **Logic:** anchoring to the previous close rather than the entry price keeps a tight stop from closing positions on intraday bounces that would have been profitable.
+  See RESEARCH_LOG.md §3.10.
+- **Size:** NT$1M per trade, capped at 10% of the stock's opening traded value.
+  **Logic:** equal weight with no bet on volatility or size; ATR-based sizing did not help, and a continuous market-cap weighting was dropped because its calibration was not rigorous enough.
+  See RESEARCH_LOG.md §3.18.
+- **Shorting route:** day-trade sell-first in cash stocks (stocks with short-sale quota preferred). See RESEARCH_LOG.md §3.7.
+- **Roll correction:** TX data is corrected for roll gaps in real time, so the signal can be traded live. See RESEARCH_LOG.md §3.19.
+- **Costs:** one-way slippage 0.15%. Commission and day-trade tax total 0.231% round trip in the backtest, slightly above the actual 0.207% (commission 0.1425% at a 20% discount rate on both sides, plus the 0.15% day-trade securities transaction tax), so costs are slightly conservative.
 
-## 最終績效（2015-2026）
-| 指標 | 數值 |
+## Results (2015–2026)
+| Metric | Value |
 |---|---|
-| 交易筆數 | 3,260 |
-| 觸發天數 | 203 |
-| 總損益 | +11,618,236 |
-| 勝率 | 59.85% |
-| Calmar | 6.70 |
-| 調整後Sharpe | 0.70 |
-| 最大回撤 | -1,733,339 |
-| 逐年為正 | 10/12年 |
+| Trades | 3,260 |
+| Signal days | 203 |
+| Total P&L (NT$) | +11,618,236 |
+| Win rate | 59.85% |
+| Total P&L ÷ max drawdown | 6.70 |
+| Sharpe (incl. days with no position) | 0.70 |
+| Max drawdown (NT$) | −1,733,339 |
+| Positive years | 10 / 12 |
 
-![最終策略權益曲線](output/final_equity_curve.png)
-![最終策略逐年績效](output/final_yearly.png)
+![Final strategy equity curve](output/final_equity_curve.png)
+![Final strategy yearly P&L](output/final_yearly.png)
 
-※ 上方績效已採用即時轉倉價差修正（Calmar 6.70）。RESEARCH_LOG.md 中的消融分析與
-grid search 章節，是在轉倉修正前的 v6 基礎上完成（Calmar 6.93 baseline），惟這些
-分析比較的是「相對優劣」（例如哪個濾網更好、哪個指數組合更優），此結論不受轉倉修正
-影響，故未重新執行。
+The results above include the real-time roll correction (total ÷ drawdown 6.70). The ablations and grid searches in RESEARCH_LOG.md were run on the v6 baseline before the roll correction (6.93). They compare filters and index sets against each other, so their conclusions do not depend on the correction and were not re-run.
 
-## 已知限制
-1. **借券成本未納入回測**：策略標的偏好小型高周轉股，實務借券費與券源鬆緊度需另行查證。
-2. **分點資料僅 2022 年後可用**：主力集中度發現尚待更長期資料驗證
-   （相關探索見 RESEARCH_LOG.md §3.8）。
-3. **未做嚴謹 In-sample/Out-of-sample 切分**：現有驗證以逐年拆解為主，建議後續以
-   2015–2022 為樣本內、2023–2026 為樣本外做正式驗證。
-4. **未考慮資金規模與容量限制**：所有回測均為單筆固定金額，實際部署需評估標的市場深度。
+## Known limitations
+1. **Borrow costs are not modeled.** The strategy favors small, high-turnover stocks, so actual borrow fees and availability need checking.
+2. **Broker-branch data is only available from 2022.** The branch-concentration findings need longer data (see RESEARCH_LOG.md §3.8).
+3. **No formal in-sample / out-of-sample split.** Parameters were chosen on the full 2015–2026 sample; validation so far is year-by-year. A next step is 2015–2022 in-sample and 2023–2026 out-of-sample.
+4. **Capacity is not modeled.** Every trade uses a fixed amount; live use needs a study of market depth.
+5. **Day-trade tax before 2017-04-28 was 0.3%,** so costs for 2015 to early 2017 are understated.
 
-## 檔案結構
+## Repository layout
 ```
 .
-├── README.md                  # 本檔：最終策略邏輯與績效
-├── RESEARCH_LOG.md            # 完整研究過程（grid search / 消融 / 失敗案例）
-├── CHANGELOG.md               # 版本演進紀錄
-├── main_final.py              # 最終策略執行入口
-├── index_region_backtest.py   # 主要回測引擎與早期 Grid Search
-├── data_loader.py             # FinMind 資料抓取與快取（含即時轉倉價差修正）
-├── market_scanner.py          # 漲停/強勢股事件偵測
-├── index_ablation.py          # 指數條件消融（§3.14）
-├── filter_ablation.py         # 濾網消融（§3.15）
-├── filter_grid.py             # 市值×周轉率交叉 Grid（§3.16）
-├── full_grid_search.py        # 完整四維 Grid（§3.17）
-├── rollover_realtime_check.py # 即時轉倉價差修正驗證（§3.19）
-├── data/                      # 全市場 OHLCV 快取（CSV）
-│   ├── mv/                    # 市值資料快取
-│   └── broker/                # 分點資料快取
-├── output/                    # 所有研究圖表
-└── archive/                   # 已放棄的探索路徑與腳本
+├── README.md                  # this file: final rule and results
+├── RESEARCH_LOG.md            # full research process (grid searches, ablations, failures)
+├── CHANGELOG.md               # version history
+├── main_final.py              # entry point for the final strategy
+├── index_region_backtest.py   # main backtest engine and early grid search
+├── data_loader.py             # FinMind data download and cache (with roll correction)
+├── market_scanner.py          # limit-up / strong-stock event detection
+├── index_ablation.py          # index-signal ablation (§3.14)
+├── filter_ablation.py         # filter ablation (§3.15)
+├── filter_grid.py             # market-cap × turnover grid (§3.16)
+├── full_grid_search.py        # full four-dimensional grid (§3.17)
+├── rollover_realtime_check.py # roll-correction check (§3.19)
+├── data/                      # market OHLCV cache (CSV)
+│   ├── mv/                    # market-cap cache
+│   └── broker/                # broker-branch cache
+├── output/                    # research charts
+└── archive/                   # abandoned paths and scripts
 ```
 
-## 執行方式
+## How to run
 ```bash
 python main_final.py
 ```
 
-## 延伸閱讀
-完整研究過程、所有 grid search 細節、失敗案例與穩健性驗證，
-請見 [RESEARCH_LOG.md](RESEARCH_LOG.md)。
+## Further reading
+The full research process, every grid search, failed paths and robustness checks are in [RESEARCH_LOG.md](RESEARCH_LOG.md).

@@ -53,7 +53,8 @@ SLIPPAGE_PCT = 0.0015                     # 單邊滑價 0.15%
 COMMISSION_RATE = 0.001425               # 券商手續費率（單邊）
 COMMISSION_DISCOUNT = 0.6                # 手續費折扣（六折）
 TAX_RATE = 0.003                         # 證交稅率
-DAYTRADE_TAX_DISCOUNT = 0.2              # 當沖交易稅折扣（二折）
+DAYTRADE_TAX_DISCOUNT = 0.2              # 註：當沖證交稅實際為 0.15%（0.3% 減半），此處 0.06% 低估稅；
+                                         # 但手續費實際為二折（此處用六折），合計來回 0.231% 仍略高於實際 0.207%
 POSITION_SIZE = 100_000                   # 每筆目標投入金額（元）
 VOLUME_CAP_FRAC = 0.01                    # 下單金額上限＝當日開盤成交金額的此比例
 MIN_ORDER_AMOUNT = 1000                   # 下單金額 < 此值（元）視為買不到股，略過
