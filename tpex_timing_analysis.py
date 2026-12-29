@@ -398,21 +398,21 @@ def plot_timing_heatmap(scan: pd.DataFrame, plateau: dict,
     ax_line.plot(x, sharpes, color="steelblue", lw=1.3, zorder=2)
     ax_line.scatter(x, sharpes, c=sharpes, cmap="viridis", s=20, zorder=3)
     ax_line.axhline(baseline_sharpe, color="gray", ls="--", lw=1,
-                    label=f"日線open baseline={baseline_sharpe:.2f}")
+                    label=f"Daily open baseline = {baseline_sharpe:.2f}")
     if plateau["start_time"] is not None:
         ax_line.axvspan(plateau["start_idx"], plateau["end_idx"],
                         color="orange", alpha=0.18,
-                        label=(f"高原區 {plateau['start_time']}~"
+                        label=(f"Plateau {plateau['start_time']}–"
                                f"{plateau['end_time']}"
-                               f"（{plateau['duration_sec']}s, "
-                               f"avg={plateau['avg_sharpe']:.2f}）"))
+                               f" ({plateau['duration_sec']}s, "
+                               f"avg={plateau['avg_sharpe']:.2f})"))
         ax_line.axhline(plateau["thr"], color="orange", ls=":", lw=1)
     peak_i = int(np.argmax(sharpes))
     ax_line.scatter([peak_i], [sharpes[peak_i]], color="red", s=60, zorder=4,
-                    label=f"峰值 {plateau['peak_time']}={plateau['peak_sharpe']:.2f}")
-    ax_line.set_ylabel("Sharpe（年化）")
-    ax_line.set_title(f"TPEx 開盤 09:00:00~09:10:00：各 {STEP_LABEL}切片 "
-                      "region 的隔日放空 Sharpe")
+                    label=f"Peak {plateau['peak_time']} = {plateau['peak_sharpe']:.2f}")
+    ax_line.set_ylabel("Sharpe (annualized)")
+    ax_line.set_title(f"TPEx open 09:00:00–09:10:00: next-day short Sharpe by region "
+                      f"read at each {SCAN_STEP_SECONDS}-second slice")
     ax_line.legend(loc="best", fontsize=9)
     ax_line.grid(True, alpha=0.3)
 
@@ -420,7 +420,7 @@ def plot_timing_heatmap(scan: pd.DataFrame, plateau: dict,
     ax_heat.imshow(sharpes[None, :], aspect="auto", cmap="viridis",
                    extent=[-0.5, len(times) - 0.5, 0, 1])
     ax_heat.set_yticks([])
-    ax_heat.set_xlabel("開盤後時間")
+    ax_heat.set_xlabel("Time after the open")
 
     # x 軸大約每分鐘標一格（切片越細，標籤越疏）
     tick_every = max(1, round(60 / SCAN_STEP_SECONDS))

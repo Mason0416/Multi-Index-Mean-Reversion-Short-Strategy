@@ -37,10 +37,9 @@ from market_scanner import filter_day_trading_eligible
 
 
 # 中文字型（避免圖表中文變方塊）
-plt.rcParams["font.sans-serif"] = [
-    "Arial Unicode MS", "PingFang TC", "Heiti TC", "STHeiti",
-    "Microsoft JhengHei", "sans-serif",
-]
+from plot_labels import en  # noqa: E402  (chart labels only)
+
+plt.rcParams["font.sans-serif"] = ["DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
 
@@ -521,11 +520,11 @@ def plot_sharpe_vs_threshold(index_name: str, sharpe_by_region: dict,
     x_labels = [f"{t:.0%}" for t in THRESHOLDS]
     plt.figure(figsize=(10, 6))
     for region in REGIONS:
-        plt.plot(x_labels, sharpe_by_region[region], marker="o", label=region)
+        plt.plot(x_labels, sharpe_by_region[region], marker="o", label=en(region))
     plt.axhline(0, color="gray", linestyle="--", linewidth=1)
-    plt.title(f"{index_name}：強勢股隔日放空 Sharpe vs 漲幅門檻")
-    plt.xlabel("漲幅門檻")
-    plt.ylabel("Sharpe（年化）")
+    plt.title(f"{en(index_name)}: next-day short Sharpe of strong stocks vs gain threshold")
+    plt.xlabel("Gain threshold")
+    plt.ylabel("Sharpe (annualized)")
     plt.legend()
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
@@ -600,9 +599,9 @@ def yearly_breakdown(label: str, trades: pd.DataFrame,
     plt.figure(figsize=(12, 6))
     plt.bar(years, totals, color=colors)
     plt.axhline(0, color="gray", linestyle="--", linewidth=1)
-    plt.title(f"{label} 逐年總損益")
-    plt.xlabel("年份")
-    plt.ylabel("總損益（元）")
+    plt.title(f"{en(label)}: total P&L by year")
+    plt.xlabel("Year")
+    plt.ylabel("Total P&L (NT$)")
     plt.grid(True, axis="y", alpha=0.3)
     plt.tight_layout()
     plt.savefig(out_path, dpi=120)
@@ -706,20 +705,20 @@ def signal_combo_analysis(regions_map: dict, events: pd.DataFrame,
     fig, ax1 = plt.subplots(figsize=(14, 7))
     bars1 = ax1.bar(x - width / 2, sharpes, width,
                     color="tab:blue", label="Sharpe")
-    ax1.set_ylabel("Sharpe（年化）", color="tab:blue")
+    ax1.set_ylabel("Sharpe (annualized)", color="tab:blue")
     ax1.tick_params(axis="y", labelcolor="tab:blue")
     ax1.axhline(0, color="gray", linestyle="--", linewidth=1)
 
     ax2 = ax1.twinx()
     bars2 = ax2.bar(x + width / 2, totals, width,
-                    color="tab:orange", label="總損益")
-    ax2.set_ylabel("總損益（元）", color="tab:orange")
+                    color="tab:orange", label="Total P&L")
+    ax2.set_ylabel("Total P&L (NT$)", color="tab:orange")
     ax2.tick_params(axis="y", labelcolor="tab:orange")
 
     ax1.set_xticks(x)
-    ax1.set_xticklabels(labels, rotation=25, ha="right")
-    ax1.set_title("開低走高 訊號組合：Sharpe（左）vs 總損益（右）")
-    ax1.legend([bars1, bars2], ["Sharpe", "總損益"], loc="upper left")
+    ax1.set_xticklabels([en(l) for l in labels], rotation=25, ha="right")
+    ax1.set_title("Open lower, close higher signal combinations: Sharpe (left) vs total P&L (right)")
+    ax1.legend([bars1, bars2], ["Sharpe", "Total P&L"], loc="upper left")
     fig.tight_layout()
     fig.savefig(out_path, dpi=120)
     plt.close(fig)
@@ -770,9 +769,9 @@ def combo_yearly_breakdown(regions_map: dict, events: pd.DataFrame,
     plt.figure(figsize=(12, 6))
     plt.bar(years, totals, color=colors)
     plt.axhline(0, color="gray", linestyle="--", linewidth=1)
-    plt.title("TX AND TAIEX AND TPEx 開低走高 × 8% 逐年總損益")
-    plt.xlabel("年份")
-    plt.ylabel("總損益（元）")
+    plt.title("TX AND TAIEX AND TPEx open lower, close higher × 8%: total P&L by year")
+    plt.xlabel("Year")
+    plt.ylabel("Total P&L (NT$)")
     plt.grid(True, axis="y", alpha=0.3)
     plt.tight_layout()
     plt.savefig(out_path, dpi=120)
@@ -927,12 +926,12 @@ def daytrade_class_analysis(regions_map: dict, all_gains: pd.DataFrame,
               f"{s['max_drawdown']:>11,.0f}")
         if not trades.empty:
             equity = trades.set_index("date")["pnl"].cumsum()
-            plt.plot(equity.index, equity.values, label=label)
+            plt.plot(equity.index, equity.values, label=en(label))
 
     plt.axhline(0, color="gray", linestyle="--", linewidth=1)
-    plt.title("當沖限制三分類 → 放空強勢股 累積損益")
+    plt.title("Three day-trading restriction classes → short strong stocks: cumulative P&L")
     plt.xlabel("date")
-    plt.ylabel("累積損益（元）")
+    plt.ylabel("Cumulative P&L (NT$)")
     plt.legend()
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
@@ -1021,9 +1020,9 @@ def combo_filtered_yearly(regions_map: dict, events: pd.DataFrame, data: dict,
     plt.figure(figsize=(12, 6))
     plt.bar(years, totals, color=colors)
     plt.axhline(0, color="gray", linestyle="--", linewidth=1)
-    plt.title(f"{label} 逐年總損益")
-    plt.xlabel("年份")
-    plt.ylabel("總損益（元）")
+    plt.title(f"{en(label)}: total P&L by year")
+    plt.xlabel("Year")
+    plt.ylabel("Total P&L (NT$)")
     plt.grid(True, axis="y", alpha=0.3)
     plt.tight_layout()
     plt.savefig(out_path, dpi=120)
@@ -1046,19 +1045,19 @@ def plot_dual_axis(labels: list, sharpes: list, totals: list,
     width = 0.4
     fig, ax1 = plt.subplots(figsize=(13, 7))
     b1 = ax1.bar(x - width / 2, sharpes, width, color="tab:blue")
-    ax1.set_ylabel("Sharpe（年化）", color="tab:blue")
+    ax1.set_ylabel("Sharpe (annualized)", color="tab:blue")
     ax1.tick_params(axis="y", labelcolor="tab:blue")
     ax1.axhline(0, color="gray", linestyle="--", linewidth=1)
 
     ax2 = ax1.twinx()
     b2 = ax2.bar(x + width / 2, totals, width, color="tab:orange")
-    ax2.set_ylabel("總損益（元）", color="tab:orange")
+    ax2.set_ylabel("Total P&L (NT$)", color="tab:orange")
     ax2.tick_params(axis="y", labelcolor="tab:orange")
 
     ax1.set_xticks(x)
-    ax1.set_xticklabels(labels, rotation=20, ha="right")
-    ax1.set_title(title)
-    ax1.legend([b1, b2], ["Sharpe", "總損益"], loc="upper left")
+    ax1.set_xticklabels([en(l) for l in labels], rotation=20, ha="right")
+    ax1.set_title(en(title))
+    ax1.legend([b1, b2], ["Sharpe", "Total P&L"], loc="upper left")
     fig.tight_layout()
     fig.savefig(out_path, dpi=120)
     plt.close(fig)
@@ -1246,19 +1245,19 @@ def plot_dual_axis_line(labels: list, sharpes: list, totals: list,
     x = np.arange(len(labels))
     fig, ax1 = plt.subplots(figsize=(13, 7))
     l1, = ax1.plot(x, sharpes, "o-", color="tab:blue", label="Sharpe")
-    ax1.set_ylabel("Sharpe（年化）", color="tab:blue")
+    ax1.set_ylabel("Sharpe (annualized)", color="tab:blue")
     ax1.tick_params(axis="y", labelcolor="tab:blue")
     ax1.axhline(0, color="gray", linestyle="--", linewidth=1)
 
     ax2 = ax1.twinx()
-    l2, = ax2.plot(x, totals, "s-", color="tab:orange", label="總損益")
-    ax2.set_ylabel("總損益（元）", color="tab:orange")
+    l2, = ax2.plot(x, totals, "s-", color="tab:orange", label="Total P&L")
+    ax2.set_ylabel("Total P&L (NT$)", color="tab:orange")
     ax2.tick_params(axis="y", labelcolor="tab:orange")
 
     ax1.set_xticks(x)
-    ax1.set_xticklabels(labels)
-    ax1.set_title(title)
-    ax1.legend([l1, l2], ["Sharpe", "總損益"], loc="upper left")
+    ax1.set_xticklabels([en(l) for l in labels])
+    ax1.set_title(en(title))
+    ax1.legend([l1, l2], ["Sharpe", "Total P&L"], loc="upper left")
     fig.tight_layout()
     fig.savefig(out_path, dpi=120)
     plt.close(fig)

@@ -38,9 +38,9 @@ import main_final as mf
 from filter_ablation import build_strong_trades
 from index_ablation import combo_stats
 
-plt.rcParams["font.sans-serif"] = [
-    "Arial Unicode MS", "PingFang TC", "Heiti TC", "STHeiti", "sans-serif",
-]
+from plot_labels import en  # noqa: E402  (chart labels only)
+
+plt.rcParams["font.sans-serif"] = ["DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
 OUTPUT_DIR = "output"
@@ -104,12 +104,12 @@ def plot_heatmap(df: pd.DataFrame, out_path: str) -> None:
     fig, ax = plt.subplots(figsize=(10, 6))
     im = ax.imshow(mat, cmap="viridis", aspect="auto", vmin=vmin, vmax=vmax)
     ax.set_xticks(range(len(mv_labels)))
-    ax.set_xticklabels(mv_labels, rotation=30, ha="right")
+    ax.set_xticklabels([en(l) for l in mv_labels], rotation=30, ha="right")
     ax.set_yticks(range(len(turn_labels)))
-    ax.set_yticklabels(turn_labels)
-    ax.set_xlabel("市值上限")
-    ax.set_ylabel("周轉率下限")
-    ax.set_title(f"v6 濾網 grid：Calmar（* = 樣本不足 <{MIN_SAMPLE}筆）")
+    ax.set_yticklabels([en(l) for l in turn_labels])
+    ax.set_xlabel("Market-cap cap")
+    ax.set_ylabel("Turnover floor")
+    ax.set_title(f"v6 filter grid: Calmar (* = fewer than {MIN_SAMPLE} trades)")
     for i, tl in enumerate(turn_labels):
         for j, mv in enumerate(mv_labels):
             v = mat[i, j]

@@ -26,9 +26,7 @@ import main_final as mf
 from index_ablation import combo_stats
 from marketcap_continuous_sizing import build_prep
 
-plt.rcParams["font.sans-serif"] = [
-    "Arial Unicode MS", "PingFang TC", "Heiti TC", "STHeiti", "sans-serif",
-]
+plt.rcParams["font.sans-serif"] = ["DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
 OUTPUT_DIR = "output"
@@ -85,18 +83,18 @@ def plot_sensitivity(df: pd.DataFrame, out_path: str) -> None:
         sub = df[df["下限"] == floor].sort_values("封頂")
         lw = 2.6 if floor == 0.3 else 1.4
         ax.plot(sub["封頂"], sub["Calmar"], marker="o", linewidth=lw,
-                label=f"下限 {floor}" + ("（基準）" if floor == 0.3 else ""))
+                label=f"Floor {floor}" + (" (baseline)" if floor == 0.3 else ""))
     ax.axvspan(1.75, 2.25, color="orange", alpha=0.10,
-               label="合理範圍（封頂1.75~2.25）")
+               label="Reasonable range (cap 1.75–2.25)")
     ax.axhline(8.0, color="gray", linestyle="--", linewidth=1,
                label="Calmar = 8")
     base = df[(df["封頂"] == 2.0) & (df["下限"] == 0.3)]
     if not base.empty:
         ax.scatter([2.0], [base["Calmar"].iloc[0]], color="red", s=70,
-                   zorder=5, label="現行 2.0/0.3")
-    ax.set_xlabel("封頂值")
+                   zorder=5, label="Current 2.0/0.3")
+    ax.set_xlabel("Cap value")
     ax.set_ylabel("Calmar")
-    ax.set_title("連續函數市值倉位：clip 參數穩健性（各組已報酬中性校準）")
+    ax.set_title("Continuous market-cap sizing: robustness of clip parameters (each set return-neutral calibrated)")
     ax.legend(loc="best", fontsize=9)
     ax.grid(True, alpha=0.3)
     fig.tight_layout()

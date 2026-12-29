@@ -32,9 +32,9 @@ import index_region_backtest as irb
 import main_final as mf
 import tpex_timing_analysis as tta
 
-plt.rcParams["font.sans-serif"] = [
-    "Arial Unicode MS", "PingFang TC", "Heiti TC", "STHeiti", "sans-serif",
-]
+from plot_labels import en  # noqa: E402  (chart labels only)
+
+plt.rcParams["font.sans-serif"] = ["DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
 OUTPUT_DIR = "output"
@@ -148,7 +148,7 @@ def plot_index_ablation(labels: list, calmars: list, counts: list,
 
     fig, ax1 = plt.subplots(figsize=(14, 7))
     ax1.bar(x, heights, color="tab:blue", alpha=0.85, zorder=2, label="Calmar")
-    ax1.set_ylabel("Calmar（總損益/|最大回撤|）", color="tab:blue")
+    ax1.set_ylabel("Calmar (total P&L / |max drawdown|)", color="tab:blue")
     ax1.tick_params(axis="y", labelcolor="tab:blue")
     ax1.axhline(0, color="gray", linestyle="--", linewidth=1)
     for i, c in enumerate(calmars):
@@ -157,13 +157,13 @@ def plot_index_ablation(labels: list, calmars: list, counts: list,
 
     ax2 = ax1.twinx()
     ax2.plot(x, counts, color="tab:red", marker="o", linewidth=1.8,
-             zorder=3, label="交易筆數")
-    ax2.set_ylabel("交易筆數", color="tab:red")
+             zorder=3, label="Trades")
+    ax2.set_ylabel("Trades", color="tab:red")
     ax2.tick_params(axis="y", labelcolor="tab:red")
 
     ax1.set_xticks(x)
-    ax1.set_xticklabels(labels, rotation=25, ha="right")
-    ax1.set_title("指數條件消融：Calmar（左）vs 交易筆數（右）")
+    ax1.set_xticklabels([en(l) for l in labels], rotation=25, ha="right")
+    ax1.set_title("Index-condition ablation: Calmar (left) vs number of trades (right)")
     fig.tight_layout()
     fig.savefig(out_path, dpi=120)
     plt.close(fig)

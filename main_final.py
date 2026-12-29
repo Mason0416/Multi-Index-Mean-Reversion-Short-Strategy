@@ -41,9 +41,7 @@ from data_loader import (
 from market_scanner import filter_day_trading_eligible
 
 
-plt.rcParams["font.sans-serif"] = [
-    "Arial Unicode MS", "PingFang TC", "Heiti TC", "STHeiti", "sans-serif",
-]
+plt.rcParams["font.sans-serif"] = ["DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
 OUTPUT_DIR = "output"
@@ -248,9 +246,9 @@ def plot_equity(trades: pd.DataFrame, out_path: str) -> None:
     plt.figure(figsize=(12, 6))
     plt.plot(equity.index, equity.values, color="tab:blue")
     plt.axhline(0, color="gray", linestyle="--", linewidth=1)
-    plt.title("最終策略 資金曲線（TX AND TPEx 開低走高 × 強勢股隔日放空）")
+    plt.title("Final strategy equity curve (TX AND TPEx open lower, close higher × next-day short of strong stocks)")
     plt.xlabel("date")
-    plt.ylabel("累積損益（元）")
+    plt.ylabel("Cumulative P&L (NT$)")
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
     plt.savefig(out_path, dpi=120)
@@ -264,9 +262,9 @@ def plot_yearly(yearly: pd.DataFrame, out_path: str) -> None:
     plt.figure(figsize=(12, 6))
     plt.bar(yearly["year"], yearly["total"], color=colors)
     plt.axhline(0, color="gray", linestyle="--", linewidth=1)
-    plt.title("最終策略 逐年總損益")
-    plt.xlabel("年份")
-    plt.ylabel("總損益（元）")
+    plt.title("Final strategy: total P&L by year")
+    plt.xlabel("Year")
+    plt.ylabel("Total P&L (NT$)")
     plt.grid(True, axis="y", alpha=0.3)
     plt.tight_layout()
     plt.savefig(out_path, dpi=120)

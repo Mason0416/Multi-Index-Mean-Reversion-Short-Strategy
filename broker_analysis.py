@@ -35,9 +35,9 @@ from data_loader import (
 from market_scanner import filter_day_trading_eligible
 
 
-plt.rcParams["font.sans-serif"] = [
-    "Arial Unicode MS", "PingFang TC", "Heiti TC", "STHeiti", "sans-serif",
-]
+from plot_labels import en  # noqa: E402  (chart labels only)
+
+plt.rcParams["font.sans-serif"] = ["DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
 START_2022 = "2022-01-01"
@@ -253,12 +253,12 @@ def main() -> None:
               f"{s['max_drawdown']:>11,.0f}")
         if not trades.empty:
             equity = trades.set_index("date")["pnl"].cumsum()
-            plt.plot(equity.index, equity.values, label=g)
+            plt.plot(equity.index, equity.values, label=en(g))
 
     plt.axhline(0, color="gray", linestyle="--", linewidth=1)
-    plt.title("主力集中度分組 → 強勢股隔日放空 累積損益")
+    plt.title("Main-broker concentration groups → next-day short of strong stocks: cumulative P&L")
     plt.xlabel("date")
-    plt.ylabel("累積損益（元）")
+    plt.ylabel("Cumulative P&L (NT$)")
     plt.legend()
     plt.grid(True, alpha=0.3)
     plt.tight_layout()

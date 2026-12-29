@@ -25,9 +25,7 @@ import matplotlib.pyplot as plt
 import full_grid_search as fg
 import index_region_backtest as irb
 
-plt.rcParams["font.sans-serif"] = [
-    "Arial Unicode MS", "PingFang TC", "Heiti TC", "STHeiti", "sans-serif",
-]
+plt.rcParams["font.sans-serif"] = ["DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
 OUTPUT_DIR = "output"
@@ -48,15 +46,15 @@ def plot_drawdown(equity: pd.Series, peak_d, trough_d, recov_d,
     plt.plot(equity.index, equity.values, color="tab:blue", zorder=2)
     plt.axhline(0, color="gray", linestyle="--", linewidth=1)
     plt.axvspan(peak_d, trough_d, color="tab:red", alpha=0.15, zorder=1,
-                label=f"最大回撤區間 {peak_d.date()} ~ {trough_d.date()}")
+                label=f"Max drawdown period {peak_d.date()} to {trough_d.date()}")
     plt.scatter([peak_d, trough_d], [equity.loc[peak_d], equity.loc[trough_d]],
                 color=["tab:green", "tab:red"], zorder=3, s=50)
     if recov_d is not None:
         plt.axvline(recov_d, color="tab:green", linestyle=":", linewidth=1.5,
-                    label=f"回復日 {recov_d.date()}")
-    plt.title("TX-only 資金曲線與最大回撤區間")
+                    label=f"Recovery date {recov_d.date()}")
+    plt.title("TX-only equity curve and maximum drawdown period")
     plt.xlabel("date")
-    plt.ylabel("累積損益（元）")
+    plt.ylabel("Cumulative P&L (NT$)")
     plt.legend(loc="upper left")
     plt.grid(True, alpha=0.3)
     plt.tight_layout()

@@ -31,9 +31,7 @@ from matplotlib.cm import ScalarMappable
 import index_region_backtest as irb
 import main_final as mf
 
-plt.rcParams["font.sans-serif"] = [
-    "Arial Unicode MS", "PingFang TC", "Heiti TC", "STHeiti", "sans-serif",
-]
+plt.rcParams["font.sans-serif"] = ["DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
 OUTPUT_DIR = "output"
@@ -195,8 +193,8 @@ def plot_gap_calmar(bucket_rows: list, plateau: dict, out_path: str) -> None:
     if plateau is not None:
         ax.axvspan(plateau["start_idx"] - 0.5, plateau["end_idx"] + 0.5,
                    color="orange", alpha=0.15, zorder=1,
-                   label=(f"高原區 {plateau['start']}~{plateau['end']}"
-                          f"（平均 Calmar {plateau['avg_calmar']:.2f}）"))
+                   label=(f"Plateau {plateau['start']}–{plateau['end']}"
+                          f" (mean Calmar {plateau['avg_calmar']:.2f})"))
         ax.legend(loc="upper left")
     for i, (c, n) in enumerate(zip(calmars, counts)):
         txt = "NaN" if not np.isfinite(c) else f"{c:.2f}"
@@ -207,9 +205,9 @@ def plot_gap_calmar(bucket_rows: list, plateau: dict, out_path: str) -> None:
 
     ax.set_xticks(x)
     ax.set_xticklabels(labels)
-    ax.set_xlabel("隔日開盤 Gap 單一桶")
-    ax.set_ylabel("Calmar（總損益/|最大回撤|）")
-    ax.set_title("Gap 單一桶 Calmar（色=Calmar；* = 樣本不足 <30筆）")
+    ax.set_xlabel("Next-day opening gap bucket")
+    ax.set_ylabel("Calmar (total P&L / |max drawdown|)")
+    ax.set_title("Calmar by gap bucket (color = Calmar; * = fewer than 30 trades)")
     sm = ScalarMappable(norm=norm, cmap="viridis")
     sm.set_array([])
     fig.colorbar(sm, ax=ax, label="Calmar")
