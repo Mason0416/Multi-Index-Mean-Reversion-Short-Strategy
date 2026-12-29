@@ -164,7 +164,7 @@ With the market-cap + turnover filters applied, re-tested thresholds of 5%–9%.
 **Conclusion: with the filters added, win rates for thresholds of 5%–8% are stable at 58–61% and all returns are positive, so the strategy's edge is not sensitive to the threshold (not overfit to a single parameter). The threshold becomes a trade-off between "total return size" and "risk-adjusted return": a lower threshold gives more total P&L and capacity but a lower Sharpe; a higher threshold gives better Sharpe and drawdown control but smaller absolute amounts. The 8% finally used is a compromise leaning toward Sharpe; if capacity and total return come first, 6%–7% is more attractive.**
 
 #### 3.10 Stop-loss optimization (grid search)
-Tested stops of 1%–10% and no stop. The chart below is the grid under **v6's "previous-close stop basis"** (stop price = previous close × (1 + stop %)). (The original 8% version used an "entry-price stop", whose conclusions no longer apply to v6; this chart is the previous-close version.)
+Tested stops of 1%–10% and no stop. The chart below is the grid under the **"previous-close stop basis"** used from v2 onward (stop price = previous close × (1 + stop %)), run with the three-index signal (TX AND TAIEX AND TPEx) used at the time. (The original 8% version used an "entry-price stop", whose conclusions no longer apply to v6; this chart is the previous-close version.)
 
 ![Stop-loss grid search (previous-close stop basis)](output/stoploss_grid_v2.png)
 
