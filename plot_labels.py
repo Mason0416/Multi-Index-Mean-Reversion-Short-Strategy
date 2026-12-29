@@ -67,7 +67,6 @@ _PHRASES = {
     "上限係數": "Cap coefficient",
     "均量天數": "Avg-volume days",
     "基準金額": "Base amount",
-    "日": "d",
 }
 
 
@@ -85,6 +84,7 @@ def en(text):
     if text in _TITLES:
         return _TITLES[text]
     out = re.sub(r"(\d+(?:\.\d+)?)億", _yi, text)
+    out = re.sub(r"(\d+)日", r"\1d", out)
     for zh in sorted(_PHRASES, key=len, reverse=True):
         out = out.replace(zh, _PHRASES[zh])
     out = re.sub(r"^(\d+)\.(?=[A-Za-z])", r"\1. ", out)
