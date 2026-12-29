@@ -53,9 +53,6 @@
 
 本研究以小台為基準單位，若換算大台損益將所有PnL乘以4。
 
-![TX region回測](output/tx_region.png)
-![TAIEX region回測](output/taiex_region.png)
-![TPEx region回測](output/tpex_region.png)
 
 **結論：三個指數的「開低走低」初步看似最佳，
 但僅是放空台指期本身，尚未涉及個股。**
@@ -173,7 +170,6 @@ TAIEX單獨表現弱（Sharpe 0.09），但作為AND條件之一仍有貢獻—�
 Sharpe在4-6之間跳動、無單調關係），顯示追高分點數對隔日放空
 績效沒有穩定的區分力，原假設不成立。
 
-![追高分點數分組累積損益（各組樣本數不等，僅供視覺參考）](output/broker_analysis.png)
 
 **2. 主力集中度**（前三大買超分點占成交量比例）
 
